@@ -92,18 +92,15 @@ type ResumeParams struct {
 
 var resumeFlags = ResumeParams{
 	Lookback:          (*extDuration)(duration.FromTimeDuration(7 * 24 * time.Hour)),
-	SkipStaleThreads:  new(extDuration),
 	SkipStaleChannels: new(extDuration),
 }
 
 func init() {
 	CmdResume.Run = runResume
 	CmdResume.Flag.BoolVar(&resumeFlags.Refresh, "refresh", false, "refresh the list of channels")
-	CmdResume.Flag.BoolVar(&resumeFlags.IncludeThreads, "threads", false, "include threads (slow, and flaky business)")
+	registerThreadFlags()
 	CmdResume.Flag.BoolVar(&resumeFlags.RecordOnlyNewUsers, "only-new-users", true, "record only new or updated users")
 	CmdResume.Flag.Var(resumeFlags.Lookback, "lookback", "lookback window `duration`")
-	CmdResume.Flag.BoolVar(&resumeFlags.SkipCompleteThreads, "skip-complete-threads", false, "skip threads where DB already has all replies (faster, but won't detect edits/deletes)")
-	CmdResume.Flag.Var(resumeFlags.SkipStaleThreads, "skip-stale-threads", "skip thread entities whose latest reply is older than this `duration` (default: disabled)")
 	CmdResume.Flag.Var(resumeFlags.SkipStaleChannels, "skip-stale-channels", "skip channel entities whose latest message is older than this `duration` (default: disabled; pair with a periodic full-sweep run)")
 	CmdResume.Flag.BoolVar(&resumeFlags.Dedupe, "dedupe", false, "run dedupe cleanup after successful resume finish")
 }
@@ -204,17 +201,8 @@ func runResume(ctx context.Context, cmd *base.Command, args []string) error {
 	}
 	// inclusive is false, because we don't want to include the latest message
 	// which is already in the database.
-	streamOpts := []stream.Option{
-		stream.OptInclusive(false),
-		stream.OptIncludeOlderCanvasRoots(),
-	}
-	if resumeFlags.SkipCompleteThreads {
-		streamOpts = append(
-			streamOpts,
-			stream.OptSkipThreadFunc(dbase.NewThreadSkipper(wconn)),
-			stream.OptSkipCanvasThreadFunc(dbase.NewCanvasThreadSkipper(wconn)),
-		)
-	}
+	streamOpts := []stream.Option{stream.OptInclusive(false)}
+	streamOpts = append(streamOpts, threadResumeOptions(wconn, resumeFlags.SkipCompleteThreads)...)
 	ctrl, err := archive.DBController(
 		ctx,
 		cmd.Name(),
