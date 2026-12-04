@@ -72,6 +72,10 @@ func Test_isInvalid(t *testing.T) {
 		{"relative path", args{"../test.txt"}, true},
 		{"home dir ref", args{"~/test.txt"}, true},
 		{"filename with tilda #561", args{"test~1.txt"}, false},
+		{"channel ID", args{"C01SPFM1KNY"}, false},
+		{"channel and thread ID", args{"C01SPFM1KNY-1710000000.000001"}, false},
+		{"decoded GHSA-chj8-j5fv-r3r5 payload", args{"CO69735E8A-../../../priv/CO69735E8A"}, true},
+		{"backslash", args{`..\test.txt`}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -638,4 +642,48 @@ func TestViewer_RenderCanvasContent(t *testing.T) {
 			t.Fatalf("RenderCanvasContent() error = %v, want fs.ErrNotExist", err)
 		}
 	})
+}
+
+func TestViewer_newFileHandler(t *testing.T) {
+	tests := []struct {
+		name       string
+		path       string
+		wantCalled bool
+		wantID     string
+		wantCode   int
+	}{
+		{"valid channel", "/archives/C1", true, "C1", http.StatusOK},
+		{"valid thread file id", "/archives/C1-1710000000.000001", true, "C1-1710000000.000001", http.StatusOK},
+		{"encoded slash traversal", "/archives/C1-..%2F..%2F..%2Fpriv%2FC1", false, "", http.StatusNotFound},
+		{"encoded dot-dot only", "/archives/..%2Fpriv", false, "", http.StatusNotFound},
+		{"encoded backslash", "/archives/C1%5C..%5Cx", false, "", http.StatusNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				called bool
+				gotID  string
+			)
+			v := &Viewer{}
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /archives/{id}", v.newFileHandler(func(w http.ResponseWriter, r *http.Request, id string) {
+				called = true
+				gotID = id
+			}))
+			req := httptest.NewRequest(http.MethodGet, tt.path, nil)
+			rr := httptest.NewRecorder()
+
+			mux.ServeHTTP(rr, req)
+
+			if called != tt.wantCalled {
+				t.Fatalf("inner handler called = %v, want %v", called, tt.wantCalled)
+			}
+			if gotID != tt.wantID {
+				t.Errorf("id = %q, want %q", gotID, tt.wantID)
+			}
+			if rr.Code != tt.wantCode {
+				t.Errorf("status = %d, want %d", rr.Code, tt.wantCode)
+			}
+		})
+	}
 }

@@ -23,6 +23,7 @@ import (
 	"iter"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/rusq/slack"
@@ -129,6 +130,12 @@ func (c *ChunkDir) CanvasThreadMessages(ctx context.Context, hiddenChannelID, th
 // ChannelInfo accepts the fileID (so it can treat channel or thread exports equally).  If
 // in doubt, use channelID as the fileID.
 func (c *ChunkDir) ChannelInfo(_ context.Context, channelID string) (*slack.Channel, error) {
+	// reject anything that is not a single path element, or that contains glob
+	// metacharacters, as channelID is used to build file paths and glob
+	// patterns below.
+	if !chunk.FileID(channelID).Valid() || strings.ContainsAny(channelID, "*?[") {
+		return nil, fmt.Errorf("%w: invalid channel ID %q", ErrNotFound, channelID)
+	}
 	ci, err := c.channelInfo(chunk.FileID(channelID))
 	if err == nil {
 		return ci, nil

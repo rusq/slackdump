@@ -215,3 +215,32 @@ func TestFileID_String(t *testing.T) {
 		})
 	}
 }
+
+func TestFileID_Valid(t *testing.T) {
+	tests := []struct {
+		name string
+		id   FileID
+		want bool
+	}{
+		{"channel", "C12345678", true},
+		{"channel and thread", "C12345678-12345678.123456", true},
+		{"well-known file", FUsers, true},
+		{"empty", "", false},
+		{"dot-dot", "..", false},
+		{"dot-dot prefix", "../C1", false},
+		{"nested dot-dot", "a/../b", false},
+		{"advisory payload", "CO69735E8A-../../../priv/CO69735E8A", false},
+		{"backslash traversal", `..\x`, false},
+		{"backslash separator", `a\b`, false},
+		{"slash separator", "a/b", false},
+		{"absolute path", "/etc/passwd", false},
+		{"NUL byte", "C1\x00", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.id.Valid(); got != tt.want {
+				t.Errorf("FileID(%q).Valid() = %v, want %v", tt.id, got, tt.want)
+			}
+		})
+	}
+}

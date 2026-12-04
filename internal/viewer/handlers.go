@@ -272,7 +272,7 @@ func (v *Viewer) threadHandler(w http.ResponseWriter, r *http.Request, id string
 
 func (v *Viewer) userHandler(w http.ResponseWriter, r *http.Request) {
 	uid := r.PathValue("user_id")
-	if uid == "" {
+	if uid == "" || isInvalid(uid) {
 		http.NotFound(w, r)
 		return
 	}
@@ -547,7 +547,7 @@ func (v *Viewer) aliasHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	chanID := r.PathValue("id")
-	if chanID == "" {
+	if chanID == "" || isInvalid(chanID) {
 		http.NotFound(w, r)
 		return
 	}
@@ -585,7 +585,7 @@ func (v *Viewer) aliasPutHandler(w http.ResponseWriter, r *http.Request) {
 	lg.Debug("aliasPutHandler")
 
 	chanID := r.PathValue("id")
-	if chanID == "" {
+	if chanID == "" || isInvalid(chanID) {
 		http.NotFound(w, r)
 		return
 	}
@@ -642,7 +642,7 @@ func (v *Viewer) aliasDeleteHandler(w http.ResponseWriter, r *http.Request) {
 	lg := v.lg.With("in", "aliasDeleteHandler")
 	lg.Debug("aliasDeleteHandler")
 	chanID := r.PathValue("id")
-	if chanID == "" {
+	if chanID == "" || isInvalid(chanID) {
 		http.NotFound(w, r)
 		return
 	}
@@ -773,7 +773,7 @@ func validateAlias(raw string) (string, aliasAction, error) {
 func (v *Viewer) newFileHandler(fn func(w http.ResponseWriter, r *http.Request, id string)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
-		if id == "" {
+		if id == "" || isInvalid(id) {
 			http.NotFound(w, r)
 			return
 		}
