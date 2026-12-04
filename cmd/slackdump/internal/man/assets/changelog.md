@@ -1,28 +1,115 @@
 # What's New?
 
-## Unreleased
+## v4.6.0
 
 ### New Features
+
+- **Canvas discussions** (#642): archives now include Canvas comment threads,
+  which Slack keeps in hidden conversations outside ordinary channel history.
+  Slackdump finds the comment roots, fetches their replies and attachments, and
+  stores them in chunk and database archives. The viewer and static HTML
+  output show these discussions next to the Canvas. Fetching them needs a
+  client-token (`xoxc`) session; other sessions archive as before, without
+  Canvas discussions. Resume keeps older Canvas comment roots so replies added
+  to them later are still picked up.
 
 - **Keep your presence active**: `slackdump tools lookalive` keeps your Slack
   presence green while it runs, by sending the same activity signals as the
   Slack client over its websocket connection.
 
+- **Resumable database deduplication**: `slackdump tools dedupe -execute`
+  processes large archives in batches and commits a checkpoint with each
+  batch. If a run stops, rerun `slackdump tools dedupe -execute` with the same
+  `-mode` to continue from the last committed batch; this also continues
+  cleanup started by `slackdump resume -dedupe`. Archive writes or a change of
+  mode start a fresh pass. `-execute` now removes duplicates directly without
+  printing a preview first.
+
+- **HTTPS proxy support**: Slackdump now honours the `HTTPS_PROXY` and
+  `NO_PROXY` environment variables (and their lowercase forms) for Slack API
+  requests, so it can run where traffic must go through a forward proxy.
+
+### Security
+
+- `slackdump tools redownload` now downloads only HTTPS URLs on Slack file
+  hosts (`files.slack.com` and `files.slack-gov.com`) and follows redirects
+  only to Slack hosts. Download requests carry your Slack credentials, so a
+  crafted archive could otherwise make Slackdump send them to another host
+  (#756). Other URLs are skipped and counted in a warning. This fix is based
+  on a security report from Jackey Dalva
+  ([@djack90](https://github.com/djack90)). We thank Jackey for the report.
+
+- The viewer (`slackdump view`) rejected empty channel IDs in URLs but
+  accepted encoded path separators. A request like
+  `/archives/C123-..%2F..%2F..%2Fother%2FC123` could read chunk files from
+  outside the archive directory. The viewer now refuses these IDs, and chunk
+  archives check every file ID they open, so the MCP server and other callers
+  that pass a channel ID are protected too. Reported by
+  [@benchmeister](https://github.com/benchmeister).
+
+### Behavior Changes
+
+- If exclusions remove every explicitly included conversation (for example,
+  `slackdump archive C123 ^C123`), Slackdump now stops with a "nothing to do"
+  error instead of falling back to discovering and archiving all channels.
+  `slackdump resume -refresh` still discovers channels and processes all of
+  them except the excluded ones.
+- Exclusions now take precedence over includes of the same conversation even
+  when the include has a different date range.
+- Dedupe now keeps the copy from a finished session with the highest chunk ID,
+  so cleaning up unfinished sessions cannot remove the only remaining copy.
+
+### Upgrade Notes
+
+- Archive databases are upgraded on first open with this version. The
+  upgrade adds Canvas message chunk types, a message index used by dedupe, and
+  a dedupe checkpoint table. Building the index on a large archive can take
+  extra time and disk space. The checkpoint table is created without SQLite
+  `STRICT` mode, so tools built with SQLite older than 3.37 can still read the
+  archive.
+
 ### Bug Fixes
 
+- Read-only Slack API calls for channel history, thread replies, and Canvas
+  file info now retry the transient Slack errors `invalid_auth`,
+  `fatal_error`, `internal_error`, and `service_unavailable` using the
+  configured retry count and backoff (#769).
+- Retrying a failed thread replies page no longer loses the pagination cursor.
+- When all retry attempts fail, the error now names the last failure instead
+  of printing `%!s(<nil>)`.
+- Enterprise Grid: requests no longer fail with `not_authed` right after a
+  rate-limit retry, which aborted search and listing (#746).
+- Thread replies with a message subtype, such as bot messages and file shares,
+  were left out when reading database archives, so `dump`, `convert`, and the
+  viewer omitted them (#754). They are now included.
+- `slackdump tools cleanup` now also deletes the messages, channels, files,
+  and other rows belonging to removed sessions, instead of leaving them
+  orphaned in the database (#755).
+- `slackdump list channels -no-chan-cache` now disables the channel cache;
+  previously the flag enabled it (#745).
 - `slackdump resume -refresh -member-only` now skips newly discovered public
   channels that the current user has not joined (#758). Channels already in
   the resume list are still processed.
+- `slackdump resume -skip-complete-threads` checks complete threads with a
+  bounded query, and still downloads files attached to thread parents whose
+  replies are skipped.
 - Fixed MCP archive switching so `load_source` waits for active reads before
   closing the previous archive (#753). Failed opens or canceled waits leave
   the previous archive active, queued reads can be canceled, and the server
   closes the active archive at shutdown.
 - Fix slow database deduplication on large channels (#750), including cleanup
-  after `resume -dedupe`. Existing archives automatically build a message index
-  on first open after upgrading; this can take extra time and disk space.
-  `slackdump tools dedupe` preview opens the archive read-only and does not
-  build the index; on an archive without it, preview prints a note suggesting
-  to open the archive once with a command such as `slackdump view` first.
+  after `resume -dedupe`. `slackdump tools dedupe` preview opens the archive
+  read-only and does not build the new index; on an archive without it,
+  preview prints a note suggesting to open the archive once with a command
+  such as `slackdump view` first.
+- Canvas comment warnings now state the reason, such as missing viewing
+  permission, access denied, a deleted Canvas, or missing thread metadata.
+  The full error is logged at debug level.
+- Restored Playwright driver installation for the Playwright login path, and
+  recover automatically from an incomplete driver download.
+- The viewer (`slackdump view`) returned 404 for attachments whose names
+  contain `..` or start with `~`, such as `release..notes.txt` or
+  `~draft.docx`. They now download normally.
 
 ## v4.5.0
 
