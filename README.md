@@ -165,16 +165,11 @@ You can also convert your output file to a browsable static HTML archive:
 slackdump convert -f html -o my_html_archive <zip or directory>
 ```
 
-or use one of the following tools to preview the export results:
+or you could use the following tools to preview the export results:
 
-- [SlackLogViewer] - a fast and powerful Slack Export viewer written in C++, works on Export files (images won't be displayed, unless you used an export token flag).
-- [Slackdump2Html] - a great Python application that converts Slack Dump to a
-  static browsable HTML.  It works on Dump mode files.
 - [slack export viewer][slack-export-viewer] - Slack Export Viewer is a well known viewer for
   slack export files. Supports displaying files if saved in the "Standard" file mode.
 
-[SlackLogViewer]: https://github.com/thayakawa-gh/SlackLogViewer/releases
-[Slackdump2Html]: https://github.com/kununu/slackdump2html
 [slack-export-viewer]: https://github.com/hfaran/slack-export-viewer
 
 # Slackdump MCP server

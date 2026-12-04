@@ -130,6 +130,19 @@ slackdump archive -files=false
 Downloaded files are placed in the `__uploads/` subdirectory of the output
 location. User avatars are not downloaded by default; enable with `-avatars`.
 
+## Canvas Discussions
+
+Slack keeps Canvas comment threads in hidden conversations that are not part of
+ordinary channel history. When you log in with a client token (`xoxc`, which
+browser and manual logins produce), `archive` and `resume` also fetch these
+comment threads, their replies, and attachments. `slackdump view` and
+`slackdump convert -f html` show them next to the Canvas. Other sessions
+archive normally, without Canvas discussions.
+
+If a Canvas cannot be read, for example because you were not granted viewing
+permission or it was deleted, Slackdump logs a warning with the reason and
+continues.
+
 ## Key Flags
 
 | Flag | Default | Description |
