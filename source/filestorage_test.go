@@ -37,6 +37,17 @@ func Test_fstMattermost_File(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(uploads, "filename.ext"), []byte("file contents"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(uploads, "release..notes.txt"), []byte("notes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A sibling directory that a ".." element could otherwise reach.
+	sibling := filepath.Join(dir, chunk.UploadsDir, "other_id")
+	if err := os.MkdirAll(sibling, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sibling, "secret.txt"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	fsys := os.DirFS(dir)
 	sub, err := fs.Sub(fsys, chunk.UploadsDir)
 	if err != nil {
@@ -79,6 +90,24 @@ func Test_fstMattermost_File(t *testing.T) {
 				name: "nonexistent.ext",
 			},
 			want:    "",
+			wantErr: true,
+		},
+		{
+			name:   "double dot inside name",
+			fields: fields{fs: sub},
+			args:   args{id: "file_id1", name: "release..notes.txt"},
+			want:   "file_id1/release..notes.txt",
+		},
+		{
+			name:    "parent traversal to sibling",
+			fields:  fields{fs: sub},
+			args:    args{id: "file_id1", name: "../other_id/secret.txt"},
+			wantErr: true,
+		},
+		{
+			name:    "dot dot name",
+			fields:  fields{fs: sub},
+			args:    args{id: "file_id1", name: ".."},
 			wantErr: true,
 		},
 	}

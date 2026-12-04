@@ -139,6 +139,9 @@ func (r *STMattermost) Type() StorageType {
 }
 
 func (r *STMattermost) File(id string, name string) (string, error) {
+	if !isSingleComponent(name) {
+		return "", fs.ErrNotExist
+	}
 	// Try sanitized name first
 	sanitized := SanitizeFilename(name)
 	pth := path.Join(id, sanitized)
@@ -151,6 +154,12 @@ func (r *STMattermost) File(id string, name string) (string, error) {
 		return pthOrig, nil
 	}
 	return "", fs.ErrNotExist
+}
+
+// isSingleComponent reports whether name is a single, local fs.FS path
+// component, i.e. it cannot address a sibling or parent directory.
+func isSingleComponent(name string) bool {
+	return name != "." && fs.ValidPath(name) && !strings.ContainsAny(name, "/\\\x00")
 }
 
 // FileByID returns the path of any file with the given ID, regardless of name.
