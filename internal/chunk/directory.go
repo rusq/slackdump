@@ -484,14 +484,6 @@ func cachedFromReader(wf osext.ReadSeekCloseNamer, wantCache bool) (*File, error
 	return cf, nil
 }
 
-// File returns the file with the given id and name.
-func (d *Directory) File(id string, name string) (fs.File, error) {
-	if !FileID(id).Valid() || !FileID(name).Valid() {
-		return nil, fmt.Errorf("%w: %q/%q", ErrInvalidFileID, id, name)
-	}
-	return os.Open(filepath.Join(d.dir, UploadsDir, id, name))
-}
-
 func (d *Directory) AllMessages(ctx context.Context, channelID string) ([]slack.Message, error) {
 	var mm structures.Messages
 	err := d.WalkSync(func(name string, f *File, err error) error {
