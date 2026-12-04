@@ -202,10 +202,16 @@ func newViewerRouteSource() *aliasSourceStub {
 		},
 		files: storageStub{
 			fsys: fstest.MapFS{
-				"F1/hello.txt":        {Data: []byte("hello")},
-				"FCANVAS/canvas.html": {Data: []byte("<html><body>canvas body</body></html>")},
+				"F1/hello.txt":          {Data: []byte("hello")},
+				"F2/release..notes.txt": {Data: []byte("notes")},
+				"F3/~draft.docx":        {Data: []byte("draft")},
+				"FCANVAS/canvas.html":   {Data: []byte("<html><body>canvas body</body></html>")},
 			},
-			byName:    map[string]string{"F1/hello.txt": "F1/hello.txt"},
+			byName: map[string]string{
+				"F1/hello.txt":          "F1/hello.txt",
+				"F2/release..notes.txt": "F2/release..notes.txt",
+				"F3/~draft.docx":        "F3/~draft.docx",
+			},
 			byID:      map[string]string{"FCANVAS": "FCANVAS/canvas.html"},
 			allowByID: true,
 		},

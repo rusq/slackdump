@@ -25,7 +25,7 @@ import (
 	"github.com/rusq/slackdump/v4/internal/chunk"
 )
 
-func Test_fstMattermost_File(t *testing.T) {
+func TestSTMattermost_File(t *testing.T) {
 	dir := t.TempDir()
 	// Create a file in the __uploads directory.
 	uploads := filepath.Join(dir, chunk.UploadsDir, "file_id1")
@@ -35,6 +35,28 @@ func Test_fstMattermost_File(t *testing.T) {
 	}
 
 	if err := os.WriteFile(filepath.Join(uploads, "filename.ext"), []byte("file contents"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(uploads, "release..notes.txt"), []byte("notes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Stored under the sanitized form of the Slack name "a/b.txt".
+	if err := os.WriteFile(filepath.Join(uploads, "a_b.txt"), []byte("ab"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Legacy unsanitized nested layout for the Slack name "c/d.txt".
+	if err := os.MkdirAll(filepath.Join(uploads, "c"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(uploads, "c", "d.txt"), []byte("cd"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A sibling directory that a ".." element could otherwise reach.
+	sibling := filepath.Join(dir, chunk.UploadsDir, "other_id")
+	if err := os.MkdirAll(sibling, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sibling, "secret.txt"), []byte("secret"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	fsys := os.DirFS(dir)
@@ -81,6 +103,36 @@ func Test_fstMattermost_File(t *testing.T) {
 			want:    "",
 			wantErr: true,
 		},
+		{
+			name:   "double dot inside name",
+			fields: fields{fs: sub},
+			args:   args{id: "file_id1", name: "release..notes.txt"},
+			want:   "file_id1/release..notes.txt",
+		},
+		{
+			name:   "separator in name resolves sanitized file",
+			fields: fields{fs: sub},
+			args:   args{id: "file_id1", name: "a/b.txt"},
+			want:   "file_id1/a_b.txt",
+		},
+		{
+			name:   "legacy nested name resolves raw path",
+			fields: fields{fs: sub},
+			args:   args{id: "file_id1", name: "c/d.txt"},
+			want:   "file_id1/c/d.txt",
+		},
+		{
+			name:    "parent traversal to sibling",
+			fields:  fields{fs: sub},
+			args:    args{id: "file_id1", name: "../other_id/secret.txt"},
+			wantErr: true,
+		},
+		{
+			name:    "dot dot name",
+			fields:  fields{fs: sub},
+			args:    args{id: "file_id1", name: ".."},
+			wantErr: true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -94,6 +146,37 @@ func Test_fstMattermost_File(t *testing.T) {
 			}
 			if got != tt.want {
 				t.Errorf("STMattermost.File() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func Test_joinWithin(t *testing.T) {
+	tests := []struct {
+		name   string
+		dir    string
+		in     string
+		want   string
+		wantOK bool
+	}{
+		{"plain", "F1", "hello.txt", "F1/hello.txt", true},
+		{"double dot inside", "F1", "release..notes.txt", "F1/release..notes.txt", true},
+		{"leading tilde", "F1", "~draft.docx", "F1/~draft.docx", true},
+		{"legacy nested name", "F1", "a/b.txt", "F1/a/b.txt", true},
+		{"inner dot dot stays inside", "F1", "a/../b.txt", "F1/b.txt", true},
+		{"empty", "F1", "", "F1", false},
+		{"dot", "F1", ".", "F1", false},
+		{"dot dot", "F1", "..", ".", false},
+		{"sibling traversal", "F1", "../F2/x", "F2/x", false},
+		{"prefix-sharing sibling", "F1", "../F10/x", "F10/x", false},
+		{"absolute name is joined, not escaped", "F1", "/etc/passwd", "F1/etc/passwd", true},
+		{"traversal in dir", "F1/..", "x", "x", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := joinWithin(tt.dir, tt.in)
+			if got != tt.want || ok != tt.wantOK {
+				t.Errorf("joinWithin(%q, %q) = (%q, %v), want (%q, %v)", tt.dir, tt.in, got, ok, tt.want, tt.wantOK)
 			}
 		})
 	}

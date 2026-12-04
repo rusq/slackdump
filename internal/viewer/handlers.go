@@ -519,7 +519,7 @@ func (v *Viewer) fileHandler(w http.ResponseWriter, r *http.Request) {
 		filename = r.PathValue("filename")
 		ctx      = r.Context()
 	)
-	if id == "" || filename == "" || isInvalid(filename) || isInvalid(id) {
+	if id == "" || filename == "" || isInvalidFilename(filename) || isInvalid(id) {
 		http.NotFound(w, r)
 		return
 	}
@@ -788,6 +788,14 @@ func isHXRequest(r *http.Request) bool {
 // isInvalid returns true if the provided path component is not web-safe.
 func isInvalid(pcomp string) bool {
 	return strings.Contains(pcomp, "..") || strings.HasPrefix(pcomp, "~") || strings.Contains(pcomp, "/") || strings.Contains(pcomp, "\\")
+}
+
+// isInvalidFilename reports whether name is not a single, local fs.FS path
+// component. Unlike isInvalid, it allows ".." inside a name
+// ("release..notes.txt") and a leading "~", which are harmless in a filename.
+// Use it only for attachment filenames; IDs and timestamps must use isInvalid.
+func isInvalidFilename(name string) bool {
+	return name == "." || !fs.ValidPath(name) || strings.ContainsAny(name, "/\\\x00")
 }
 
 func emptyMessages() iter.Seq2[slack.Message, error] {

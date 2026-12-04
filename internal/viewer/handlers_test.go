@@ -86,6 +86,36 @@ func Test_isInvalid(t *testing.T) {
 	}
 }
 
+func Test_isInvalidFilename(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want bool
+	}{
+		{"plain", "hello.txt", false},
+		{"double dot inside", "release..notes.txt", false},
+		{"triple dot inside", "Q3...final.xlsx", false},
+		{"leading tilde", "~draft.docx", false},
+		{"tilde inside #561", "test~1.txt", false},
+		{"hidden file", ".hidden", false},
+		{"empty", "", true},
+		{"dot", ".", true},
+		{"dot dot", "..", true},
+		{"parent traversal", "../x", true},
+		{"slash", "a/b", true},
+		{"backslash", `a\b`, true},
+		{"nul", "x\x00", true},
+		{"absolute", "/etc/passwd", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isInvalidFilename(tt.in); got != tt.want {
+				t.Errorf("isInvalidFilename(%q) = %v, want %v", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestStaticHandler_ServesEmbeddedAssets(t *testing.T) {
 	src := newViewerRouteSource()
 	src.wi = &slack.AuthTestResponse{}
@@ -560,51 +590,46 @@ func TestCanvasContentHandler_DegradesGracefullyWithoutFileByID(t *testing.T) {
 	}
 }
 
-func TestFileHandler_ServesDownloadedFile(t *testing.T) {
-	v := newHandlerTestViewer(newViewerRouteSource())
-	req := httptest.NewRequest(http.MethodGet, "/slackdump/file/F1/hello.txt", nil)
-	req.SetPathValue("id", "F1")
-	req.SetPathValue("filename", "hello.txt")
-	rr := httptest.NewRecorder()
-
-	v.fileHandler(rr, req)
-
-	if rr.Code != http.StatusOK {
-		t.Fatalf("fileHandler() status = %d, want %d", rr.Code, http.StatusOK)
+func TestViewer_fileHandler(t *testing.T) {
+	tests := []struct {
+		name       string
+		id         string
+		filename   string
+		wantStatus int
+		wantBody   string
+	}{
+		{"serves downloaded file", "F1", "hello.txt", http.StatusOK, "hello"},
+		{"serves name with double dot", "F2", "release..notes.txt", http.StatusOK, "notes"},
+		{"serves name with leading tilde", "F3", "~draft.docx", http.StatusOK, "draft"},
+		{"rejects parent traversal in filename", "F1", "../hello.txt", http.StatusNotFound, ""},
+		{"rejects dot-dot filename", "F1", "..", http.StatusNotFound, ""},
+		{"rejects separator in filename", "F1", "x/hello.txt", http.StatusNotFound, ""},
+		{"rejects traversal in id", "F1-..", "hello.txt", http.StatusNotFound, ""},
+		{"missing file", "F1", "missing.txt", http.StatusNotFound, ""},
 	}
-	if got := rr.Header().Get("Content-Type"); got != "application/octet-stream" {
-		t.Fatalf("fileHandler() content type = %q", got)
-	}
-	if rr.Body.String() != "hello" {
-		t.Fatalf("fileHandler() body = %q, want %q", rr.Body.String(), "hello")
-	}
-}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newHandlerTestViewer(newViewerRouteSource())
+			req := httptest.NewRequest(http.MethodGet, "/slackdump/file/x/y", nil)
+			req.SetPathValue("id", tt.id)
+			req.SetPathValue("filename", tt.filename)
+			rr := httptest.NewRecorder()
 
-func TestFileHandler_RejectsInvalidPath(t *testing.T) {
-	v := newHandlerTestViewer(newViewerRouteSource())
-	req := httptest.NewRequest(http.MethodGet, "/slackdump/file/F1/../hello.txt", nil)
-	req.SetPathValue("id", "F1")
-	req.SetPathValue("filename", "../hello.txt")
-	rr := httptest.NewRecorder()
+			v.fileHandler(rr, req)
 
-	v.fileHandler(rr, req)
-
-	if rr.Code != http.StatusNotFound {
-		t.Fatalf("fileHandler() status = %d, want %d", rr.Code, http.StatusNotFound)
-	}
-}
-
-func TestFileHandler_ReturnsNotFoundForMissingFile(t *testing.T) {
-	v := newHandlerTestViewer(newViewerRouteSource())
-	req := httptest.NewRequest(http.MethodGet, "/slackdump/file/F1/missing.txt", nil)
-	req.SetPathValue("id", "F1")
-	req.SetPathValue("filename", "missing.txt")
-	rr := httptest.NewRecorder()
-
-	v.fileHandler(rr, req)
-
-	if rr.Code != http.StatusNotFound {
-		t.Fatalf("fileHandler() status = %d, want %d", rr.Code, http.StatusNotFound)
+			if rr.Code != tt.wantStatus {
+				t.Fatalf("fileHandler() status = %d, want %d", rr.Code, tt.wantStatus)
+			}
+			if tt.wantStatus != http.StatusOK {
+				return
+			}
+			if got := rr.Header().Get("Content-Type"); got != "application/octet-stream" {
+				t.Errorf("fileHandler() content type = %q", got)
+			}
+			if rr.Body.String() != tt.wantBody {
+				t.Errorf("fileHandler() body = %q, want %q", rr.Body.String(), tt.wantBody)
+			}
+		})
 	}
 }
 

@@ -58,8 +58,13 @@ Reordering these two steps causes a nil-dereference at first template execution.
 
 ### 5. Path component safety
 
-All path components extracted from the URL (file IDs, timestamps, filenames) must be validated with
-`isInvalid(pcomp)` before use in file system operations. `isInvalid` rejects `..`, `~`, `/`, `\`.
+All path components extracted from the URL must be validated before use in file system operations:
+
+- IDs, timestamps, user IDs and aliases: `isInvalid(pcomp)`, which rejects any `..`, a leading `~`,
+  `/` and `\`. Do not loosen it; it is the GHSA-chj8-j5fv-r3r5 fix.
+- The attachment `{filename}` segment: `isInvalidFilename(name)`, which requires a single `fs.FS`
+  path component (no `.`/`..` element, no `/`, `\` or NUL), so real names such as
+  `release..notes.txt` or `~draft.docx` are served.
 
 ### 6. Canvas — graceful degradation, never error
 
