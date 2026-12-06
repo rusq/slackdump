@@ -594,7 +594,7 @@ func (cs *Stream) procChannelUsers(ctx context.Context, proc processor.ChannelIn
 	for {
 		var u []string
 		var next string
-		if err := network.WithRetry(ctx, cs.limits.channels, cs.limits.tier.Tier4.Retries, func(ctx context.Context) error {
+		if err := network.WithRetry(ctx, cs.limits.members, cs.limits.tier.Tier4.Retries, func(ctx context.Context) error {
 			var err error
 			u, next, err = cs.client.GetUsersInConversationContext(ctx, &slack.GetUsersInConversationParameters{
 				ChannelID: channelID,

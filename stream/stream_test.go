@@ -32,6 +32,7 @@ import (
 	"github.com/rusq/slack"
 	"github.com/stretchr/testify/assert"
 	"go.uber.org/mock/gomock"
+	"golang.org/x/time/rate"
 
 	utls "github.com/refraction-networking/utls"
 
@@ -811,5 +812,21 @@ func TestStream_UsersBulkWithCustomErr(t *testing.T) {
 			return !structures.IsSlackResponseError(err, "user_not_found")
 		})
 		assert.NoError(t, err)
+	})
+}
+
+func Test_limits(t *testing.T) {
+	l := limits(network.DefLimits)
+	t.Run("dedicated limiters are not shared with channels", func(t *testing.T) {
+		for name, lim := range map[string]*rate.Limiter{"members": l.members, "files": l.files, "canvas": l.canvas} {
+			if assert.NotNil(t, lim, name) {
+				assert.NotSame(t, l.channels, lim, name)
+			}
+		}
+	})
+	t.Run("tier rates", func(t *testing.T) {
+		assert.Equal(t, l.userinfo.Limit(), l.members.Limit(), "members should use Tier 4")
+		assert.Equal(t, l.userinfo.Limit(), l.files.Limit(), "files should use Tier 4")
+		assert.Equal(t, l.channels.Limit(), l.canvas.Limit(), "canvas should use Tier 3")
 	})
 }
