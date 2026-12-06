@@ -378,8 +378,8 @@ func (r *Reporter) clear(width int) {
 
 func (r *Reporter) draw(final bool) { r.drawMu.Lock(); defer r.drawMu.Unlock(); r.drawLocked(final) }
 
-// panelWidth caps a terminal panel before its right edge; redirected snapshots
-// use the configured width without assuming a physical screen.
+// panelWidth caps a terminal panel before its right edge; the redirected final
+// snapshot uses the configured width without assuming a physical screen.
 func panelWidth(terminalWidth int, tty bool) int {
 	if tty {
 		return min(80, max(0, terminalWidth-1))
@@ -388,9 +388,11 @@ func panelWidth(terminalWidth int, tty bool) int {
 }
 
 // drawLocked draws the panel.  It does nothing before the first event, or
-// while a log line is unfinished, so the panel never lands mid-line.
+// while a log line is unfinished, so the panel never lands mid-line.  When the
+// output is not a terminal, only the final snapshot is written, so redirected
+// output is not filled with periodic snapshots.
 func (r *Reporter) drawLocked(final bool) {
-	if !r.isActive() || r.lineOpen {
+	if !r.isActive() || r.lineOpen || (!r.tty && !final) {
 		return
 	}
 	rawWidth := r.width()

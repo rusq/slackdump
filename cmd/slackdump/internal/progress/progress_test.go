@@ -127,8 +127,12 @@ func TestReporter_draw(t *testing.T) {
 	}
 	r.active = true
 	r.draw(false)
+	if out.Len() != 0 {
+		t.Fatalf("non-tty periodic snapshot: %q", out.String())
+	}
+	r.draw(true)
 	if strings.Contains(out.String(), "\x1b") || strings.Count(out.String(), "\n") != 3 {
-		t.Fatalf("non-tty snapshot: %q", out.String())
+		t.Fatalf("non-tty final snapshot: %q", out.String())
 	}
 	out.Reset()
 	r.tty = true
@@ -429,13 +433,13 @@ func TestPanelWriter_Write(t *testing.T) {
 			t.Fatalf("panel not resumed: %q", out.String())
 		}
 	})
-	t.Run("non-tty writes do not add snapshots", func(t *testing.T) {
+	t.Run("non-tty output gets no periodic snapshots", func(t *testing.T) {
 		var out bytes.Buffer
 		r := testReporter()
 		r.output = &out
 		r.draw(false)
 		io.WriteString(r.Writer(), "INFO hello\n")
-		if strings.Count(out.String(), "Runtime") != 1 || strings.Contains(out.String(), "\x1b") {
+		if out.String() != "INFO hello\n" {
 			t.Fatalf("output %q", out.String())
 		}
 	})
