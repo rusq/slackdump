@@ -37,6 +37,7 @@ from the project's GitHub issue tracker.
   - [Viewer panics / crashes on certain message types](#viewer-panics--crashes-on-certain-message-types)
   - [`gzip: invalid header` on ExFAT drives (macOS)](#gzip-invalid-header-on-exfat-drives-macos)
 - [Headless / Docker / CI](#headless--docker--ci)
+  - [Slack is reachable only through a proxy](#slack-is-reachable-only-through-a-proxy)
 
 ---
 
@@ -498,6 +499,15 @@ run:
 
 ```bash
 slackdump help transfer
+```
+
+### Slack is reachable only through a proxy
+
+Slackdump honours the standard `HTTPS_PROXY` and `NO_PROXY` environment
+variables (or their lowercase forms) for Slack API requests:
+
+```bash
+HTTPS_PROXY=http://proxy.example.com:3128 slackdump archive
 ```
 
 ---

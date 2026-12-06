@@ -137,7 +137,7 @@ func Test_decodeCanvasThreadMetadata(t *testing.T) {
 
 	t.Run("missing table", func(t *testing.T) {
 		_, err := decodeCanvasThreadMetadata(nil)
-		require.ErrorIs(t, err, errCanvasMissingThreadTable)
+		require.ErrorIs(t, err, ErrCanvasMissingThreadMetadata)
 	})
 
 	t.Run("missing thread ID", func(t *testing.T) {
@@ -401,7 +401,7 @@ func TestClient_CanvasThreadRoots(t *testing.T) {
 
 		cl := Client{cl: http.DefaultClient, webclientAPI: srv.URL + "/api/"}
 		_, err := cl.CanvasThreadRoots(t.Context(), fileID)
-		require.ErrorIs(t, err, errCanvasMissingOYPID)
+		require.ErrorIs(t, err, ErrCanvasMissingDocumentID)
 	})
 
 	t.Run("missing controller user ID", func(t *testing.T) {
@@ -417,6 +417,26 @@ func TestClient_CanvasThreadRoots(t *testing.T) {
 		cl := Client{cl: http.DefaultClient, webclientAPI: srv.URL + "/api/"}
 		_, err := cl.CanvasThreadRoots(t.Context(), fileID)
 		require.ErrorIs(t, err, errCanvasMissingUserID)
+	})
+
+	t.Run("missing thread metadata table", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/quip.lookupThreadIds":
+				_, _ = io.WriteString(w, `{"ok":true,"lookup":{"`+fileID+`":"`+oypID+`"}}`)
+			case "/canvas/collab/controller-init":
+				_, _ = io.WriteString(w, `{"user_id":"ZEH9EA5279K"}`)
+			case "/canvas/-/load-data/editor/1":
+				// An empty response has no thread metadata table.
+			default:
+				t.Errorf("unexpected request path %q", r.URL.Path)
+			}
+		}))
+		defer srv.Close()
+
+		cl := Client{cl: http.DefaultClient, webclientAPI: srv.URL + "/api/"}
+		_, err := cl.CanvasThreadRoots(t.Context(), fileID)
+		require.ErrorIs(t, err, ErrCanvasMissingThreadMetadata)
 	})
 }
 

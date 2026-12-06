@@ -305,14 +305,18 @@ func (d *Directory) Name() string {
 }
 
 func (d *Directory) Stat(id FileID) (fs.FileInfo, error) {
-	return os.Stat(d.filename(id))
+	filename, err := d.filename(id)
+	if err != nil {
+		return nil, err
+	}
+	return os.Stat(filename)
 }
 
 // Users returns the collected users from the directory.
 func (d *Directory) Users() ([]slack.User, error) {
 	f, err := d.Open(FUsers)
 	if err != nil {
-		return nil, fmt.Errorf("unable to open users file %q: %w", d.filename(FUsers), err)
+		return nil, fmt.Errorf("unable to open users file in %q: %w", d.dir, err)
 	}
 	defer f.Close()
 	users, err := f.AllUsers()
@@ -325,18 +329,15 @@ func (d *Directory) Users() ([]slack.User, error) {
 // Open opens a chunk file with the given name.  Extension is appended
 // automatically.
 func (d *Directory) Open(id FileID) (*File, error) {
-	f, err := d.openRAW(d.filename(id))
+	filename, err := d.filename(id)
+	if err != nil {
+		return nil, err
+	}
+	f, err := d.openRAW(filename)
 	if err != nil {
 		return nil, err
 	}
 	return cachedFromReader(f, d.wantCache)
-}
-
-// OpenRAW opens a compressed chunk file with filename within the directory,
-// and returns a ReadSeekCloser.  filename is the full name of the file with
-// extension.
-func (d *Directory) OpenRAW(filename string) (io.ReadSeekCloser, error) {
-	return d.openRAW(filename)
 }
 
 func (d *Directory) openRAW(filename string) (osext.ReadSeekCloseNamer, error) {
@@ -374,9 +375,19 @@ func openfile(filename string) (*os.File, error) {
 	return os.Open(filename)
 }
 
-// filename returns the full path of the chunk file with the given fileID.
-func (d *Directory) filename(id FileID) string {
-	return filepath.Join(d.dir, string(id)+ChunkExt)
+// filename returns the full path of the chunk file with the given fileID.  It
+// returns ErrInvalidFileID if the fileID is not a valid single path element, or
+// if the resulting path would fall outside of the directory.
+func (d *Directory) filename(id FileID) (string, error) {
+	if !id.Valid() {
+		return "", fmt.Errorf("%w: %q", ErrInvalidFileID, id)
+	}
+	filename := filepath.Join(d.dir, string(id)+ChunkExt)
+	// defence in depth: ensure that the resulting path is within the directory.
+	if rel, err := filepath.Rel(d.dir, filename); err != nil || !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("%w: %q", ErrInvalidFileID, id)
+	}
+	return filename, nil
 }
 
 // Create creates the chunk file with the given name.  Extension is appended
@@ -390,7 +401,10 @@ func (d *Directory) filename(id FileID) string {
 // It will NOT overwrite an existing file and will return an error if the file
 // exists.
 func (d *Directory) Create(fileID FileID) (io.WriteCloser, error) {
-	filename := d.filename(fileID)
+	filename, err := d.filename(fileID)
+	if err != nil {
+		return nil, err
+	}
 	if fi, err := os.Stat(filename); err == nil {
 		if fi.IsDir() {
 			return nil, fmt.Errorf("is a directory: %s", filename)
@@ -468,11 +482,6 @@ func cachedFromReader(wf osext.ReadSeekCloseNamer, wantCache bool) (*File, error
 		return nil, err
 	}
 	return cf, nil
-}
-
-// File returns the file with the given id and name.
-func (d *Directory) File(id string, name string) (fs.File, error) {
-	return os.Open(filepath.Join(d.dir, UploadsDir, id, name))
 }
 
 func (d *Directory) AllMessages(ctx context.Context, channelID string) ([]slack.Message, error) {

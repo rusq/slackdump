@@ -84,7 +84,8 @@ func (dp *filemgr) Destroy() error {
 // Open opens the file with the given name. If the file is already open, it
 // returns the existing handle. If the file is not open, it opens the
 // compressed file, unpacks it into a temporary file, and returns the handle.
-// The file is expected to be a gzip-compressed file.
+// The file is expected to be a gzip-compressed file.  name must be a trusted
+// path, callers are responsible for validating it (see [Directory.filename]).
 func (dp *filemgr) Open(name string) (*wrappedfile, error) {
 	// create the directory if it doesn't exist
 	var mkdirerr error

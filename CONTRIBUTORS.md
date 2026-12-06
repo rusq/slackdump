@@ -32,7 +32,7 @@ Enhanced documentation by adding RST formatting fixes and documenting how to ope
 Implemented per-channel time range filtering by adding support for dump-from and dump-to parameters for individual channels.
 
 ### [@volker-fr](https://github.com/volker-fr) - Volker
-Contributed numerous features and improvements: vacuum tool for database cleanup, file deduplication support, SQLite error handling improvements, channel user caching to reduce redundant API calls, thread optimization by skipping unnecessary user fetches, and dev experience improvements with Makefile documentation and additional tests.
+Contributed numerous features and improvements: vacuum tool for database cleanup, file deduplication support, SQLite error handling improvements, channel user caching to reduce redundant API calls, thread optimization by skipping unnecessary user fetches, resumable checkpointed dedupe, retries for transient Slack API errors, entity exclusion fixes, clearer Canvas warnings, Playwright driver installation fixes, and dev experience improvements with Makefile documentation and additional tests.
 
 ### [@icgma](https://github.com/icgma)
 Improved resume and backup workflows by adding resume-time entity deduplication, updating interactive login to prefer a system browser when Slack rejects bundled Chromium, and contributing the Replit + Google Drive backup recipe.

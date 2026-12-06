@@ -272,7 +272,7 @@ func (v *Viewer) threadHandler(w http.ResponseWriter, r *http.Request, id string
 
 func (v *Viewer) userHandler(w http.ResponseWriter, r *http.Request) {
 	uid := r.PathValue("user_id")
-	if uid == "" {
+	if uid == "" || isInvalid(uid) {
 		http.NotFound(w, r)
 		return
 	}
@@ -519,7 +519,7 @@ func (v *Viewer) fileHandler(w http.ResponseWriter, r *http.Request) {
 		filename = r.PathValue("filename")
 		ctx      = r.Context()
 	)
-	if id == "" || filename == "" || isInvalid(filename) || isInvalid(id) {
+	if id == "" || filename == "" || isInvalidFilename(filename) || isInvalid(id) {
 		http.NotFound(w, r)
 		return
 	}
@@ -547,7 +547,7 @@ func (v *Viewer) aliasHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	chanID := r.PathValue("id")
-	if chanID == "" {
+	if chanID == "" || isInvalid(chanID) {
 		http.NotFound(w, r)
 		return
 	}
@@ -585,7 +585,7 @@ func (v *Viewer) aliasPutHandler(w http.ResponseWriter, r *http.Request) {
 	lg.Debug("aliasPutHandler")
 
 	chanID := r.PathValue("id")
-	if chanID == "" {
+	if chanID == "" || isInvalid(chanID) {
 		http.NotFound(w, r)
 		return
 	}
@@ -642,7 +642,7 @@ func (v *Viewer) aliasDeleteHandler(w http.ResponseWriter, r *http.Request) {
 	lg := v.lg.With("in", "aliasDeleteHandler")
 	lg.Debug("aliasDeleteHandler")
 	chanID := r.PathValue("id")
-	if chanID == "" {
+	if chanID == "" || isInvalid(chanID) {
 		http.NotFound(w, r)
 		return
 	}
@@ -773,7 +773,7 @@ func validateAlias(raw string) (string, aliasAction, error) {
 func (v *Viewer) newFileHandler(fn func(w http.ResponseWriter, r *http.Request, id string)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
-		if id == "" {
+		if id == "" || isInvalid(id) {
 			http.NotFound(w, r)
 			return
 		}
@@ -788,6 +788,14 @@ func isHXRequest(r *http.Request) bool {
 // isInvalid returns true if the provided path component is not web-safe.
 func isInvalid(pcomp string) bool {
 	return strings.Contains(pcomp, "..") || strings.HasPrefix(pcomp, "~") || strings.Contains(pcomp, "/") || strings.Contains(pcomp, "\\")
+}
+
+// isInvalidFilename reports whether name is not a single, local fs.FS path
+// component. Unlike isInvalid, it allows ".." inside a name
+// ("release..notes.txt") and a leading "~", which are harmless in a filename.
+// Use it only for attachment filenames; IDs and timestamps must use isInvalid.
+func isInvalidFilename(name string) bool {
+	return name == "." || !fs.ValidPath(name) || strings.ContainsAny(name, "/\\\x00")
 }
 
 func emptyMessages() iter.Seq2[slack.Message, error] {
