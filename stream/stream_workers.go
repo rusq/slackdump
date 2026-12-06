@@ -187,7 +187,7 @@ func (cs *Stream) threadWorker(ctx context.Context, proc processor.Conversations
 				})
 				if err != nil {
 					if errors.Is(err, errThreadNotFound) {
-						slog.WarnContext(cs.missingThreadLogContext(ctx, req.fetch.channelID), "skipping non-existing thread", "channel_id", cs.channelLogID(req.fetch.channelID), "thread_ts", req.fetch.threadTS)
+						slog.WarnContext(ctx, "skipping non-existing thread", "channel_id", cs.channelLogID(req.fetch.channelID), "thread_ts", req.fetch.threadTS)
 						err = procThreadMsg(ctx, proc, channel, req.fetch.threadTS, req.threadOnly, true, parentOnlyThreadMessages(req.fetch, req.parent))
 						if err == nil {
 							if !sendResult(ctx, results, Result{Type: RTThread, ChannelID: req.fetch.channelID, ThreadTS: req.fetch.threadTS, IsLast: true}) {
@@ -233,18 +233,6 @@ func (cs *Stream) channelLogID(channelID string) any {
 		return namedChannelID{id: channelID, name: name}
 	}
 	return channelID
-}
-
-// missingThreadLogContext adds a progress-only description without fetching data.
-func (cs *Stream) missingThreadLogContext(ctx context.Context, channelID string) context.Context {
-	if cs.progress == nil {
-		return ctx
-	}
-	label := channelID
-	if name := cs.cachedChannelName(channelID); name != "" {
-		label = "#" + name
-	}
-	return progresslog.WithMessage(ctx, "skipping non-existing thread in "+label)
 }
 
 func (cs *Stream) processCanvasThread(ctx context.Context, proc processor.Conversations, req canvasThreadRequest) error {

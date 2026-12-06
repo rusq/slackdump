@@ -39,7 +39,6 @@ import (
 	"github.com/rusq/slackdump/v4/internal/client/mock_client"
 	"github.com/rusq/slackdump/v4/internal/fixtures"
 	"github.com/rusq/slackdump/v4/internal/network"
-	"github.com/rusq/slackdump/v4/internal/progresslog"
 	"github.com/rusq/slackdump/v4/internal/structures"
 	"github.com/rusq/slackdump/v4/mocks/mock_processor"
 	"github.com/rusq/slackdump/v4/processor"
@@ -850,6 +849,28 @@ func TestStream_threadWorker(t *testing.T) {
 		}
 		require.True(t, found)
 	})
+	t.Run("missing thread logs a structured warning", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		cl := mock_client.NewMockSlack(ctrl)
+		proc := mock_processor.NewMockConversations(ctrl)
+		cs := New(cl, network.NoLimits)
+		cl.EXPECT().GetConversationRepliesContext(gomock.Any(), gomock.Any()).Return(nil, false, "", slack.SlackErrorResponse{Err: "thread_not_found"}).Times(1)
+		proc.EXPECT().ThreadMessages(gomock.Any(), "C123", gomock.Any(), false, true, gomock.Any()).Return(nil).Times(1)
+		var logs bytes.Buffer
+		old := slog.Default()
+		oldWriter, oldFlags := log.Writer(), log.Flags()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+		defer func() { slog.SetDefault(old); log.SetOutput(oldWriter); log.SetFlags(oldFlags) }()
+		requests := make(chan ordinaryThreadRequest, 1)
+		requests <- ordinaryThreadRequest{fetch: threadFetchSpec{channelID: "C123", threadTS: "1.0"}}
+		close(requests)
+		cs.threadWorker(t.Context(), proc, make(chan Result, 2), requests)
+		var record map[string]any
+		require.NoError(t, json.Unmarshal(logs.Bytes(), &record))
+		if record["msg"] != "skipping non-existing thread" || record["channel_id"] != "C123" || record["thread_ts"] != "1.0" {
+			t.Fatalf("structured warning changed: %v", record)
+		}
+	})
 }
 
 func TestStream_channelLogID(t *testing.T) {
@@ -879,83 +900,5 @@ func TestStream_channelLogID(t *testing.T) {
 	channel.Name = "##credit\x1b[31mcards\nforged"
 	if got := fmt.Sprint(cs.channelLogID("C123")); got != "C123 (#creditcards forged)" {
 		t.Fatalf("unsafe channel name: %q", got)
-	}
-}
-
-type missingThreadCapture struct {
-	next    slog.Handler
-	context context.Context
-	record  slog.Record
-}
-
-func (h *missingThreadCapture) Enabled(ctx context.Context, level slog.Level) bool {
-	return h.next.Enabled(ctx, level)
-}
-func (h *missingThreadCapture) Handle(ctx context.Context, record slog.Record) error {
-	if record.Message == "skipping non-existing thread" {
-		h.context = ctx
-		h.record = record.Clone()
-	}
-	return h.next.Handle(ctx, record)
-}
-func (h *missingThreadCapture) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return &missingThreadCapture{next: h.next.WithAttrs(attrs)}
-}
-func (h *missingThreadCapture) WithGroup(name string) slog.Handler {
-	return &missingThreadCapture{next: h.next.WithGroup(name)}
-}
-
-func TestStream_missingThreadLogContext(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		enabled     bool
-		channelName string
-		want        string
-	}{
-		{name: "cached name", enabled: true, channelName: "##creditcards", want: "skipping non-existing thread in #creditcards"},
-		{name: "missing name", enabled: true, want: "skipping non-existing thread in C123"},
-		{name: "progress disabled", channelName: "creditcards"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctrl := gomock.NewController(t)
-			cl := mock_client.NewMockSlack(ctrl)
-			proc := mock_processor.NewMockConversations(ctrl)
-			opts := []Option{}
-			if tc.enabled {
-				opts = append(opts, OptProgress(func(ProgressEvent) {}))
-			}
-			cs := New(cl, network.NoLimits, opts...)
-			if tc.channelName != "" {
-				channel := &slack.Channel{}
-				channel.Name = tc.channelName
-				cs.chanCache.set("C123", channel)
-			}
-			cl.EXPECT().GetConversationRepliesContext(gomock.Any(), gomock.Any()).Return(nil, false, "", slack.SlackErrorResponse{Err: "thread_not_found"}).Times(1)
-			proc.EXPECT().ThreadMessages(gomock.Any(), "C123", gomock.Any(), false, true, gomock.Any()).Return(nil).Times(1)
-			var logs bytes.Buffer
-			capture := &missingThreadCapture{next: slog.NewJSONHandler(&logs, nil)}
-			old := slog.Default()
-			oldWriter, oldFlags := log.Writer(), log.Flags()
-			slog.SetDefault(slog.New(capture))
-			defer func() { slog.SetDefault(old); log.SetOutput(oldWriter); log.SetFlags(oldFlags) }()
-			requests := make(chan ordinaryThreadRequest, 1)
-			requests <- ordinaryThreadRequest{fetch: threadFetchSpec{channelID: "C123", threadTS: "1.0"}}
-			close(requests)
-			cs.threadWorker(t.Context(), proc, make(chan Result, 2), requests)
-			if capture.context == nil {
-				t.Fatal("warning not emitted")
-			}
-			got, ok := progresslog.Message(capture.context)
-			if ok != (tc.want != "") || got != tc.want {
-				t.Fatalf("terminal message=%q present=%t", got, ok)
-			}
-			var record map[string]any
-			if err := json.Unmarshal(logs.Bytes(), &record); err != nil {
-				t.Fatal(err)
-			}
-			if record["msg"] != "skipping non-existing thread" || record["channel_id"] != "C123" || record["thread_ts"] != "1.0" {
-				t.Fatalf("structured warning changed: %v", record)
-			}
-		})
 	}
 }

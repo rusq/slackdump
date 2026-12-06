@@ -45,6 +45,7 @@ import (
 	"github.com/rusq/slackdump/v4/internal/structures"
 	"github.com/rusq/slackdump/v4/source"
 	"github.com/rusq/slackdump/v4/source/mock_source"
+	"github.com/rusq/slackdump/v4/stream"
 )
 
 func Test_ensureSameWorkspace(t *testing.T) {
@@ -887,12 +888,10 @@ func Test_runArchiveAndCleanup(t *testing.T) {
 		require.NoError(t, err)
 		os.Stderr = wr
 		defer func() { os.Stderr = oldStderr; rd.Close() }()
-		oldJSON, oldFile := cfg.UseJSONHandler, cfg.LogFile
-		cfg.UseJSONHandler = false
-		cfg.LogFile = ""
-		defer func() { cfg.UseJSONHandler, cfg.LogFile = oldJSON, oldFile }()
-		reporter, ctx, err := (progress.Flags{Enabled: true, Interval: time.Hour}).Begin(t.Context())
+		reporter, err := progress.New(wr, time.Hour)
 		require.NoError(t, err)
+		ctx := reporter.WithContext(t.Context())
+		reporter.Event(stream.ProgressEvent{Kind: stream.ProgressInputDone}) // show the panel
 		getter := &blockedFileGetter{make(chan struct{}), make(chan struct{})}
 		dl := fileproc.NewDownloader(ctx, true, getter, fsadapter.NewDirectory(t.TempDir()), slog.Default())
 		filer := fileproc.NewWithPathFn(dl, func(*slack.Channel, *slack.File) string { return "file.dat" })
@@ -953,12 +952,10 @@ func Test_runArchiveAndCleanup(t *testing.T) {
 		require.NoError(t, err)
 		os.Stderr = wr
 		defer func() { os.Stderr = oldStderr; rd.Close() }()
-		oldJSON, oldFile := cfg.UseJSONHandler, cfg.LogFile
-		cfg.UseJSONHandler = false
-		cfg.LogFile = ""
-		defer func() { cfg.UseJSONHandler, cfg.LogFile = oldJSON, oldFile }()
-		reporter, ctx, err := (progress.Flags{Enabled: true, Interval: time.Hour}).Begin(t.Context())
+		reporter, err := progress.New(wr, time.Hour)
 		require.NoError(t, err)
+		ctx := reporter.WithContext(t.Context())
+		reporter.Event(stream.ProgressEvent{Kind: stream.ProgressInputDone}) // show the panel
 		runner := &blockingRunner{make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})}
 		dedupeStarted, releaseDedupe := make(chan struct{}), make(chan struct{})
 		old := runDedupe

@@ -127,14 +127,6 @@ type archiveRunner interface {
 }
 
 func runResume(ctx context.Context, cmd *base.Command, args []string) error {
-	reporter, ctx, err := progressFlags.Begin(ctx)
-	if err != nil {
-		base.SetExitStatus(base.SInvalidParameters)
-		return err
-	}
-	if reporter != nil {
-		defer reporter.Stop()
-	}
 	if len(args) < 1 {
 		base.SetExitStatus(base.SInvalidParameters)
 		return errors.New("expected at least one argument")

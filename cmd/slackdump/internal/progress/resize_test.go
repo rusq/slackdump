@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"context"
 	"fmt"
-	"io"
-	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,13 +41,7 @@ func resizeTerminalChild(t *testing.T) {
 	}
 	r.channels["C"] = &job{pending: 1}
 	r.threads[key{"C", "1"}] = &job{}
-	console := slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
-		if a.Key == slog.TimeKey || a.Key == slog.LevelKey {
-			return slog.Attr{}
-		}
-		return a
-	}})
-	h := &handler{next: slog.NewTextHandler(io.Discard, nil), console: console, r: r}
+	w := r.Writer()
 	fmt.Fprintln(os.Stdout, "KEEP-PRIOR-LOG")
 	r.draw(false)
 	signal("ready")
@@ -69,8 +61,7 @@ func resizeTerminalChild(t *testing.T) {
 		}
 		switch scanner.Text() {
 		case "warning1", "warning2":
-			rec := slog.NewRecord(time.Now(), slog.LevelWarn, "KEEP-"+strings.ToUpper(scanner.Text()), 0)
-			if err := h.Handle(context.Background(), rec); err != nil {
+			if _, err := fmt.Fprintf(w, "msg=KEEP-%s\n", strings.ToUpper(scanner.Text())); err != nil {
 				t.Fatal(err)
 			}
 		case "draw":
@@ -92,7 +83,14 @@ func resizeTerminalTest(t *testing.T) {
 	if err != nil {
 		t.Skip("tmux is not installed")
 	}
-	socket := filepath.Join(t.TempDir(), "tmux.sock")
+	// Unix socket paths are limited to ~104 bytes on macOS, and t.TempDir()
+	// there is too long, so use a short directory under /tmp.
+	dir, err := os.MkdirTemp("/tmp", "sdp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "tmux.sock")
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	run := func(args ...string) string {

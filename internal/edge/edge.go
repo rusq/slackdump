@@ -334,7 +334,7 @@ func (cl *Client) roundTrip(ctx context.Context, url string, contentType string,
 				}
 				return nil, limited
 			}
-			slog.InfoContext(ctx, "got rate limited, waiting", "delay", wait)
+			slog.Log(ctx, network.RateLimitLogLevel(ctx), "got rate limited, waiting", "delay", wait)
 			if err := network.SleepCtx(ctx, wait); err != nil {
 				done()
 				return nil, err

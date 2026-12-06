@@ -123,9 +123,8 @@ func Test_invoke(t *testing.T) {
 			if mode != "run" {
 				t.Fatal("unexpected command execution")
 			}
-			nested, _, err := f.Begin(ctx)
-			if err != nil || nested != nil || len(progress.Options(ctx)) != 1 {
-				t.Fatalf("progress reporter was not reused: %v %v", nested, err)
+			if !progress.Enabled(ctx) || len(progress.Options(ctx)) != 1 {
+				t.Fatal("progress reporter is not attached to the command context")
 			}
 			return nil
 		}}
@@ -187,12 +186,9 @@ func Test_invoke(t *testing.T) {
 			} else if strings.Contains(text, "log messages will be written to file") || strings.Contains(text, "level=DEBUG") {
 				t.Fatalf("unexpected startup debug: %s", text)
 			}
-			if mode == "run" {
-				if !strings.Contains(text, "Runtime") || strings.Count(text, "Channels") != 1 {
-					t.Fatalf("missing or duplicated final snapshot: %s", text)
-				}
-			} else if !strings.Contains(text, "Runtime") {
-				t.Fatalf("missing final error snapshot: %s", text)
+			// no stream work happens in these runs, so the panel never appears.
+			if strings.Contains(text, "Runtime") {
+				t.Fatalf("panel shown without any work: %s", text)
 			}
 			if mode == "file" {
 				data, err := os.ReadFile(logfile)
@@ -249,8 +245,8 @@ func Test_main(t *testing.T) {
 			text := string(output)
 			switch mode {
 			case "progress":
-				if strings.Count(text, "ERROR operation failed") != 1 || strings.Count(text, "Channels") != 1 || !strings.Contains(text, "Runtime") || strings.Contains(text, "missing-workspace") || strings.Index(text, "ERROR operation failed") > strings.Index(text, "Channels") {
-					t.Fatalf("error not reported once with final snapshot: %s", text)
+				if strings.Count(text, "ERROR") != 1 || !strings.Contains(text, "missing-workspace") || strings.Contains(text, "operation failed") || strings.Contains(text, "Runtime") {
+					t.Fatalf("full error not reported once on the terminal: %s", text)
 				}
 				data, err := os.ReadFile(logfile)
 				if err != nil {
@@ -271,8 +267,8 @@ func Test_main(t *testing.T) {
 					t.Fatalf("disabled logfile error formatting changed: %s", data)
 				}
 			case "cancel":
-				if strings.Contains(text, "operation cancelled") || strings.Contains(text, "level=INFO") || strings.Count(text, "Channels") != 1 || !strings.Contains(text, "Runtime") {
-					t.Fatalf("cancel leaked info or lost snapshot: %s", text)
+				if !strings.Contains(text, "operation cancelled") || strings.Contains(text, "Runtime") {
+					t.Fatalf("cancellation not reported: %s", text)
 				}
 			case "cancel-disabled":
 				if !strings.Contains(text, "operation cancelled") {

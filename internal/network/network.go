@@ -120,6 +120,15 @@ func WithRateLimitObserver(ctx context.Context, observer RateLimitObserver) cont
 	return context.WithValue(ctx, rateLimitObserverKey{}, observer)
 }
 
+// RateLimitLogLevel is the level for routine rate-limit messages: Debug when an
+// observer (the progress panel) already reports them, Info otherwise.
+func RateLimitLogLevel(ctx context.Context) slog.Level {
+	if HasRateLimitObserver(ctx) {
+		return slog.LevelDebug
+	}
+	return slog.LevelInfo
+}
+
 func HasRateLimitObserver(ctx context.Context) bool {
 	observer, ok := ctx.Value(rateLimitObserverKey{}).(RateLimitObserver)
 	return ok && observer != nil
@@ -306,7 +315,7 @@ func WithRetry(ctx context.Context, lim *rate.Limiter, maxAttempts int, fn func(
 			slog.Debug("resuming after EOF")
 			continue
 		case errors.As(cbErr, &rle):
-			slog.InfoContext(ctx, "got rate limited, sleeping", "retry_after", rle.RetryAfter.String(), "error", cbErr)
+			slog.Log(ctx, RateLimitLogLevel(ctx), "got rate limited, sleeping", "retry_after", rle.RetryAfter.String(), "error", cbErr)
 			var observed *ObservedRateLimit
 			done := func() {}
 			if errors.As(cbErr, &observed) {
@@ -322,7 +331,7 @@ func WithRetry(ctx context.Context, lim *rate.Limiter, maxAttempts int, fn func(
 				return err
 			}
 			done()
-			slog.Info("resuming after rate limit")
+			slog.Log(ctx, RateLimitLogLevel(ctx), "resuming after rate limit")
 			continue
 		case errors.As(cbErr, &sce):
 			if isRecoverable(sce.Code) {

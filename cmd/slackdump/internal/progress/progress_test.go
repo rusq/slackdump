@@ -3,32 +3,40 @@ package progress
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
-	"log"
-	"log/slog"
+	"io"
 	"os"
-	"os/exec"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/rusq/slackdump/v4/cmd/slackdump/internal/cfg"
+
 	"github.com/rusq/slackdump/v4/internal/network"
-	"github.com/rusq/slackdump/v4/internal/progresslog"
 	"github.com/rusq/slackdump/v4/stream"
 )
 
+// testReporter returns an active reporter without a render loop.
 func testReporter() *Reporter {
-	return &Reporter{channels: map[string]*job{}, threads: map[key]*job{}, waits: map[uint64]time.Time{}, discovering: true, channelDiscovering: true, start: time.Now(), width: func() int { return 80 }}
+	r := newReporter(io.Discard, false, func() int { return 80 })
+	r.active = true
+	return r
 }
 
 func TestReporter_Event(t *testing.T) {
 	t.Run("concurrency", eventConcurrency)
+	t.Run("first event activates the panel", func(t *testing.T) {
+		r := newReporter(io.Discard, false, func() int { return 80 })
+		if r.isActive() {
+			t.Fatal("new reporter is active")
+		}
+		r.Event(stream.ProgressEvent{Kind: stream.ProgressInputDone})
+		if !r.isActive() {
+			t.Fatal("event did not activate the panel")
+		}
+	})
 	r := testReporter()
 	event := func(k stream.ProgressKind, c, ts string, err error) {
 		r.Event(stream.ProgressEvent{Kind: k, ChannelID: c, ThreadTS: ts, Err: err})
@@ -112,6 +120,12 @@ func TestReporter_draw(t *testing.T) {
 	var out bytes.Buffer
 	r.output = &out
 	r.tty = false
+	r.active = false
+	r.draw(false)
+	if out.Len() != 0 {
+		t.Fatalf("inactive reporter drew: %q", out.String())
+	}
+	r.active = true
 	r.draw(false)
 	if strings.Contains(out.String(), "\x1b") || strings.Count(out.String(), "\n") != 3 {
 		t.Fatalf("non-tty snapshot: %q", out.String())
@@ -129,163 +143,6 @@ func TestReporter_draw(t *testing.T) {
 			t.Fatalf("line not truncated: %q", line)
 		}
 	}
-}
-
-func TestHandler_Handle(t *testing.T) {
-	for _, tc := range []struct {
-		name              string
-		separate, verbose bool
-	}{
-		{name: "terminal quiet"}, {name: "terminal verbose", verbose: true}, {name: "file quiet", separate: true}, {name: "file verbose", separate: true, verbose: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := testReporter()
-			var terminal, file bytes.Buffer
-			r.output = &terminal
-			r.tty = false
-			r.separateLog = tc.separate
-			var next slog.Handler
-			if tc.separate {
-				next = slog.NewJSONHandler(&file, &slog.HandlerOptions{Level: slog.LevelDebug})
-			} else {
-				next = slog.NewTextHandler(&terminal, &slog.HandlerOptions{Level: slog.LevelDebug})
-			}
-			console := slog.NewTextHandler(&terminal, &slog.HandlerOptions{Level: slog.LevelDebug})
-			logger := slog.New(&handler{next: next, console: console, r: r}).With("job", "example").WithGroup("stage").With("channel", "C123")
-			logger.Debug("diagnostic")
-			logger.Info("stream")
-			logger.Info("resuming after rate limit")
-			logger.Info("got rate limited", "source", "unmarked")
-			logger.InfoContext(rateLimitLogContext(t.Context()), "got rate limited, sleeping", "source", "Slack API", "retry_after", "7s")
-			logger.Warn("canvas discussions unavailable", "error", errors.New("private wrapped cause"))
-			logger.Error("failed")
-			got := terminal.String()
-			for _, hidden := range []string{"diagnostic", "resuming after rate limit", "stream", "unmarked", "Slack API", "7s", "C123", "example", "private wrapped cause", "[2026-"} {
-				if strings.Contains(got, hidden) {
-					t.Fatalf("unexpected console detail %q: %q", hidden, got)
-				}
-			}
-			if strings.Count(got, "got rate limited, sleeping") != 1 || strings.Count(got, "canvas discussions unavailable") != 1 || strings.Count(got, "failed") != 1 || strings.Count(got, "\n") != 3 {
-				t.Fatalf("unexpected console records: %q", got)
-			}
-			if tc.separate {
-				rows := strings.Split(strings.TrimSpace(file.String()), "\n")
-				if len(rows) != 7 {
-					t.Fatalf("file has %d records: %q", len(rows), file.String())
-				}
-				var records []map[string]any
-				for _, row := range rows {
-					var v map[string]any
-					if err := json.Unmarshal([]byte(row), &v); err != nil {
-						t.Fatal(err)
-					}
-					records = append(records, v)
-				}
-				stage, ok := records[4]["stage"].(map[string]any)
-				if records[4]["msg"] != "got rate limited, sleeping" || records[4]["job"] != "example" || !ok || stage["channel"] != "C123" || stage["source"] != "Slack API" {
-					t.Fatalf("structured record changed: %v", records[4])
-				}
-				warning, ok := records[5]["stage"].(map[string]any)
-				if !ok || warning["error"] != "private wrapped cause" {
-					t.Fatalf("full error missing from file: %v", records[5])
-				}
-			}
-		})
-	}
-	t.Run("native console style without added timestamp or attributes", func(t *testing.T) {
-		r := testReporter()
-		var actual, expected bytes.Buffer
-		r.output = &actual
-		h := &handler{next: slog.NewTextHandler(&actual, nil), console: cfg.ConsoleLogHandler(reporterOutput{r}), r: r}
-		rec := slog.NewRecord(time.Now(), slog.LevelWarn, "canvas discussions unavailable", 0)
-		rec.AddAttrs(slog.String("channel_id", "C123"), slog.String("error", "wrapped cause"))
-		if err := h.Handle(t.Context(), rec); err != nil {
-			t.Fatal(err)
-		}
-		plain := slog.NewRecord(rec.Time, rec.Level, rec.Message, rec.PC)
-		if err := cfg.ConsoleLogHandler(&expected).Handle(t.Context(), plain); err != nil {
-			t.Fatal(err)
-		}
-		normalize := func(s string) string {
-			s = ansi.Strip(s)
-			return regexp.MustCompile(`\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}`).ReplaceAllString(s, "<timestamp>")
-		}
-		got, want := normalize(actual.String()), normalize(expected.String())
-		if got != want || strings.Count(got, "\n") != 1 || strings.Contains(got, "C123") || strings.Contains(got, "wrapped cause") {
-			t.Fatalf("console=%q native=%q", got, want)
-		}
-	})
-	t.Run("progress-only warning description preserves file record", func(t *testing.T) {
-		r := testReporter()
-		var terminal, file bytes.Buffer
-		r.output = &terminal
-		r.separateLog = true
-		logger := slog.New(&handler{next: slog.NewJSONHandler(&file, nil), console: slog.NewTextHandler(&terminal, nil), r: r})
-		ctx := progresslog.WithMessage(t.Context(), "skipping non-existing thread in #creditcards\x1b[31m\nforged")
-		logger.WarnContext(ctx, "skipping non-existing thread", "channel_id", "C123", "thread_ts", "1.0")
-		text := terminal.String()
-		if strings.Count(text, "\n") != 1 || strings.Contains(text, "\x1b") || !strings.Contains(text, "skipping non-existing thread in #creditcards forged") || strings.Contains(text, "C123") || strings.Contains(text, "1.0") {
-			t.Fatalf("bad terminal warning: %q", text)
-		}
-		var record map[string]any
-		if err := json.Unmarshal(file.Bytes(), &record); err != nil {
-			t.Fatal(err)
-		}
-		if record["msg"] != "skipping non-existing thread" || record["channel_id"] != "C123" || record["thread_ts"] != "1.0" {
-			t.Fatalf("file warning changed: %v", record)
-		}
-	})
-	t.Run("control sequences cannot forge console lines", func(t *testing.T) {
-		r := testReporter()
-		var terminal, file bytes.Buffer
-		r.output = &terminal
-		r.separateLog = true
-		h := &handler{next: slog.NewTextHandler(&file, nil), console: slog.NewTextHandler(&terminal, nil), r: r}
-		rec := slog.NewRecord(time.Date(2026, 11, 14, 8, 9, 10, 0, time.UTC), slog.LevelWarn, "canvas discussions unavailable\x1b[31m\nforged\u2028line", 0)
-		rec.AddAttrs(slog.String("error", "wrapped cause"))
-		if err := h.Handle(t.Context(), rec); err != nil {
-			t.Fatal(err)
-		}
-		got := terminal.String()
-		if strings.Count(got, "\n") != 1 || strings.Contains(got, "\x1b") || strings.Contains(got, "wrapped cause") || strings.Contains(got, "[2026-11-14") || !strings.Contains(got, "canvas discussions unavailable forged line") {
-			t.Fatalf("unsafe console output %q", got)
-		}
-		if !strings.Contains(file.String(), "wrapped cause") {
-			t.Fatalf("file lost error detail: %q", file.String())
-		}
-	})
-	t.Run("event log lines are not limited by panel width", func(t *testing.T) {
-		r := testReporter()
-		r.tty = true
-		r.width = func() int { return 80 }
-		var out bytes.Buffer
-		r.output = &out
-		h := &handler{next: slog.NewTextHandler(&out, nil), console: slog.NewTextHandler(&out, nil), r: r}
-		message := strings.Repeat("x", 120)
-		rec := slog.NewRecord(time.Now(), slog.LevelWarn, message, 0)
-		if err := h.Handle(t.Context(), rec); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(out.String(), message) {
-			t.Fatalf("log event was truncated to the panel width: %q", out.String())
-		}
-	})
-	t.Run("logs redraw the TTY panel", func(t *testing.T) {
-		r := testReporter()
-		var out bytes.Buffer
-		r.output = &out
-		r.tty = true
-		h := &handler{next: slog.NewTextHandler(&out, nil), console: slog.NewTextHandler(&out, nil), r: r}
-		r.draw(false)
-		rec := slog.NewRecord(time.Date(2026, 11, 14, 8, 9, 10, 0, time.UTC), slog.LevelWarn, "warning", 0)
-		if err := h.Handle(t.Context(), rec); err != nil {
-			t.Fatal(err)
-		}
-		text := out.String()
-		if strings.Contains(text, "[2026-11-14 08:09]") || !strings.Contains(text, "level=WARN msg=warning") || !strings.Contains(text, "\x1b[3A\r\x1b[J") || strings.Count(text, "Runtime") != 2 {
-			t.Fatalf("log/panel output %q", text)
-		}
-	})
 }
 
 func Test_bar(t *testing.T) {
@@ -390,330 +247,222 @@ func Test_panelWidth(t *testing.T) {
 	}
 }
 
-func TestFlags_Begin(t *testing.T) {
-	var f Flags
-	fs := flag.NewFlagSet("test", flag.ContinueOnError)
-	f.Bind(fs)
-	if err := fs.Parse([]string{"--progress-interval=0"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := f.Begin(t.Context()); err == nil {
-		t.Fatal("zero interval accepted")
-	}
-	f.Interval = -time.Second
-	if _, _, err := f.Begin(t.Context()); err == nil {
-		t.Fatal("negative interval accepted")
-	}
-	f.Interval = time.Second
-	f.Enabled = false
-	beforeCfg, beforeDefault := cfg.Log, slog.Default()
-	if r, _, err := f.Begin(t.Context()); err != nil || r != nil {
-		t.Fatalf("disabled: %v %v", r, err)
-	}
-	if cfg.Log != beforeCfg || slog.Default() != beforeDefault {
-		t.Fatal("disabled progress changed logging")
-	}
-	oldJSON, oldFile, oldStderr := cfg.UseJSONHandler, cfg.LogFile, os.Stderr
-	defer func() { cfg.UseJSONHandler, cfg.LogFile = oldJSON, oldFile }()
-	cfg.UseJSONHandler = true
-	cfg.LogFile = ""
-	f.Enabled = true
-	if _, _, err := f.Begin(context.Background()); err == nil {
-		t.Fatal("shared JSON stderr accepted")
-	}
-	stderr, err := os.CreateTemp(t.TempDir(), "stderr")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stderr.Close()
-	os.Stderr = stderr
-	defer func() { os.Stderr = oldStderr }()
-	cfg.LogFile = stderr.Name()
-	if r, _, err := f.Begin(context.Background()); err == nil {
-		if r != nil {
-			r.Stop()
-		}
-		t.Fatal("aliased JSON stderr accepted")
-	}
-}
-
-func TestStart(t *testing.T) {
-	if mode := os.Getenv("SLACKDUMP_PROGRESS_CHILD"); mode == "3" || mode == "4" {
-		slog.Warn("native sample")
-		var file bytes.Buffer
-		if mode == "4" {
-			logger := slog.New(slog.NewJSONHandler(&file, nil))
-			cfg.Log = logger
-			slog.SetDefault(logger)
-			cfg.UseJSONHandler = true
-			cfg.LogFile = t.TempDir() + "/separate.json"
-		}
-		r, _, err := Start(t.Context(), time.Hour)
-		if err != nil {
-			t.Fatal(err)
-		}
-		slog.Warn("native sample", "error", "private cause")
-		r.Stop()
-		if mode == "4" && !strings.Contains(file.String(), "private cause") {
-			t.Fatal("file lost warning attributes")
-		}
-		return
-	}
-	if os.Getenv("SLACKDUMP_PROGRESS_CHILD") == "2" {
-		var file bytes.Buffer
-		logger := slog.New(slog.NewJSONHandler(&file, nil))
-		cfg.Log = logger
-		slog.SetDefault(logger)
-		cfg.UseJSONHandler = true
-		cfg.LogFile = t.TempDir() + "/separate.json"
-		r, ctx, err := Start(t.Context(), time.Hour)
-		if err != nil {
-			t.Fatal(err)
-		}
-		done := network.ObserveRateLimit(ctx, "Slack API", 7*time.Second)
-		done()
-		slog.Info("stream")
-		r.Stop()
-		if strings.Count(file.String(), "rate limited") != 1 || !strings.Contains(file.String(), "stream") {
-			t.Fatal("structured file output incomplete")
-		}
-		return
-	}
-	if os.Getenv("SLACKDUMP_PROGRESS_CHILD") == "1" {
-		r, _, err := Start(t.Context(), time.Hour)
-		if err != nil {
-			t.Fatal(err)
-		}
-		slog.Warn("built-in warning")
-		log.Print("standard log line")
-		r.Stop()
-		return
-	}
-	for _, mode := range []string{"3", "4"} {
-		t.Run("no color matches original builtin console "+mode, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
-			command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStart$")
-			command.Env = append(os.Environ(), "NOCOLOR=true", "SLACKDUMP_PROGRESS_CHILD="+mode)
-			output, err := command.CombinedOutput()
-			if err != nil {
-				t.Fatalf("child: %v: %s", err, output)
-			}
-			var lines []string
-			for _, line := range strings.Split(string(output), "\n") {
-				if strings.Contains(line, "native sample") {
-					lines = append(lines, line)
-				}
-			}
-			if len(lines) != 2 {
-				t.Fatalf("expected two native warnings: %q", output)
-			}
-			normalize := func(line string) string {
-				return regexp.MustCompile(`\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}`).ReplaceAllString(line, "<timestamp>")
-			}
-			if normalize(lines[0]) != normalize(lines[1]) || !strings.Contains(lines[1], " WARN native sample") || strings.Contains(lines[1], "private cause") {
-				t.Fatalf("builtin=%q progress=%q", lines[0], lines[1])
+func TestFlags_Validate(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		flags   Flags
+		wantErr bool
+	}{
+		{"enabled", Flags{Enabled: true, Interval: time.Second}, false},
+		{"enabled zero interval", Flags{Enabled: true}, true},
+		{"enabled negative interval", Flags{Enabled: true, Interval: -time.Second}, true},
+		{"disabled zero interval", Flags{}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.flags.Validate(); (err != nil) != tt.wantErr {
+				t.Fatalf("Validate() = %v, wantErr %t", err, tt.wantErr)
 			}
 		})
 	}
-	t.Run("rate notices distinguish waiting from direct failures", func(t *testing.T) {
-		oldCfg, oldDefault, oldJSON, oldFile := cfg.Log, slog.Default(), cfg.UseJSONHandler, cfg.LogFile
-		defer func() {
-			cfg.Log = oldCfg
-			slog.SetDefault(oldDefault)
-			cfg.UseJSONHandler = oldJSON
-			cfg.LogFile = oldFile
-		}()
-		var file, terminal bytes.Buffer
-		logger := slog.New(slog.NewJSONHandler(&file, nil))
-		cfg.Log = logger
-		slog.SetDefault(logger)
-		cfg.UseJSONHandler = true
-		cfg.LogFile = t.TempDir() + "/separate.json"
-		r, ctx, err := Start(t.Context(), time.Hour)
-		if err != nil {
+}
+
+func TestFlagsFrom(t *testing.T) {
+	t.Run("bound flags", func(t *testing.T) {
+		var f Flags
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		f.Bind(fs)
+		if err := fs.Parse([]string{"-progress", "-progress-interval=2s"}); err != nil {
 			t.Fatal(err)
 		}
-		r.output = &terminal
-		r.tty = false
-		done := network.ObserveRateLimitBeforeWait(ctx, "Slack API", 7*time.Second)
-		done()
-		done = network.ObserveRateLimit(ctx, "Slack API", 7*time.Second)
-		done()
-		r.Stop()
-		text := terminal.String()
-		if strings.Count(text, "got rate limited, sleeping") != 1 || strings.Count(text, "got rate limited") != 2 || strings.Contains(text, "Slack API") || strings.Contains(text, "7s") {
-			t.Fatalf("unexpected rate output %q", text)
-		}
-		if strings.Count(file.String(), "retry_after") != 2 || strings.Count(file.String(), "Slack API") != 2 {
-			t.Fatalf("rate details missing from file %q", file.String())
+		got, err := FlagsFrom(fs)
+		if err != nil || got != (Flags{Enabled: true, Interval: 2 * time.Second}) {
+			t.Fatalf("FlagsFrom() = %+v, %v", got, err)
 		}
 	})
-	t.Run("no color separate log mirrors warning", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-		defer cancel()
-		command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStart$")
-		command.Env = append(os.Environ(), "NOCOLOR=true", "SLACKDUMP_PROGRESS_CHILD=2")
-		output, err := command.CombinedOutput()
-		if err != nil {
-			t.Fatalf("child: %v: %s", err, output)
-		}
-		text := string(output)
-		if strings.Count(text, "rate limited") != 1 || strings.Contains(text, "Slack API") || strings.Contains(text, "7s") || strings.Contains(text, "stream") {
-			t.Fatalf("unexpected console output %q", text)
+	t.Run("defaults", func(t *testing.T) {
+		var f Flags
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		f.Bind(fs)
+		got, err := FlagsFrom(fs)
+		if err != nil || got != (Flags{Interval: 5 * time.Second}) {
+			t.Fatalf("FlagsFrom() = %+v, %v", got, err)
 		}
 	})
-	t.Run("separate JSON log mirrors cfg and default warnings once", func(t *testing.T) {
-		oldCfg, oldDefault, oldJSON, oldFile, oldVerbose := cfg.Log, slog.Default(), cfg.UseJSONHandler, cfg.LogFile, cfg.Verbose
-		defer func() {
-			cfg.Log = oldCfg
-			slog.SetDefault(oldDefault)
-			cfg.UseJSONHandler = oldJSON
-			cfg.LogFile = oldFile
-			cfg.Verbose = oldVerbose
-		}()
-		var file, terminal bytes.Buffer
-		logger := slog.New(slog.NewJSONHandler(&file, &slog.HandlerOptions{Level: slog.LevelDebug}))
-		cfg.Log = logger
-		slog.SetDefault(logger)
-		cfg.UseJSONHandler = true
-		cfg.LogFile = t.TempDir() + "/separate.json"
-		cfg.Verbose = true
-		r, ctx, err := Start(t.Context(), time.Hour)
-		if err != nil {
-			t.Fatal(err)
-		}
-		r.output = &terminal
-		r.tty = false
-		cfg.Log.With("origin", "cfg").WithGroup("job").Warn("cfg warning", "channel", "C1")
-		slog.With("origin", "default").WithGroup("job").Error("default error", "channel", "C2")
-		slog.Info("stream")
-		done := network.ObserveRateLimit(ctx, "Slack API", 7*time.Second)
-		done()
-		r.Stop()
-		text := terminal.String()
-		for _, want := range []string{"cfg warning", "default error", "rate limited"} {
-			if !strings.Contains(text, want) {
-				t.Fatalf("missing %q in %q", want, text)
-			}
-		}
-		if strings.Count(text, "rate limited") != 1 || strings.Contains(text, "stream") || strings.Contains(text, "Slack API") || strings.Contains(text, "7s") || strings.Contains(text, "C1") || strings.Contains(text, "C2") {
-			t.Fatalf("unexpected terminal output: %q", text)
-		}
-		rows := strings.Split(strings.TrimSpace(file.String()), "\n")
-		if len(rows) != 4 {
-			t.Fatalf("unexpected log records %q", file.String())
-		}
-		for _, row := range rows {
-			var v map[string]any
-			if err := json.Unmarshal([]byte(row), &v); err != nil {
-				t.Fatal(err)
-			}
+	t.Run("not bound", func(t *testing.T) {
+		got, err := FlagsFrom(flag.NewFlagSet("test", flag.ContinueOnError))
+		if err != nil || got != (Flags{}) {
+			t.Fatalf("FlagsFrom() = %+v, %v", got, err)
 		}
 	})
-	t.Run("text stderr alias is not mirrored", func(t *testing.T) {
-		oldCfg, oldDefault, oldJSON, oldFile, oldStderr := cfg.Log, slog.Default(), cfg.UseJSONHandler, cfg.LogFile, os.Stderr
-		f, err := os.CreateTemp(t.TempDir(), "stderr")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer f.Close()
-		os.Stderr = f
-		defer func() {
-			os.Stderr = oldStderr
-			cfg.Log = oldCfg
-			slog.SetDefault(oldDefault)
-			cfg.UseJSONHandler = oldJSON
-			cfg.LogFile = oldFile
-		}()
-		cfg.UseJSONHandler = false
-		cfg.LogFile = f.Name()
-		logger := slog.New(slog.NewTextHandler(f, nil))
-		cfg.Log = logger
-		slog.SetDefault(logger)
-		r, _, err := Start(t.Context(), time.Hour)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if r.separateLog {
-			t.Fatal("stderr alias treated as separate")
-		}
-		r.tty = false
-		slog.Warn("alias warning")
-		r.Stop()
-		data, err := os.ReadFile(f.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		text := string(data)
-		if strings.Count(text, "alias warning") != 1 || strings.Contains(text, "[2026-") {
-			t.Fatalf("alias output %q", text)
+	t.Run("interval missing", func(t *testing.T) {
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		fs.Bool("progress", false, "")
+		if _, err := FlagsFrom(fs); err == nil {
+			t.Fatal("missing interval accepted")
 		}
 	})
-	t.Run("no color built-in handler does not recurse", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-		defer cancel()
-		command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStart$")
-		command.Env = append(os.Environ(), "NOCOLOR=true", "SLACKDUMP_PROGRESS_CHILD=1")
-		output, err := command.CombinedOutput()
-		if err != nil {
-			t.Fatalf("child: %v: %s", err, output)
-		}
-		if !bytes.Contains(output, []byte("built-in warning")) || bytes.Contains(output, []byte("standard log line")) {
-			t.Fatalf("missing log output: %s", output)
-		}
-	})
-	oldCfg, oldDefault, oldJSON, oldFile := cfg.Log, slog.Default(), cfg.UseJSONHandler, cfg.LogFile
-	defer func() {
-		cfg.Log = oldCfg
-		slog.SetDefault(oldDefault)
-		cfg.UseJSONHandler = oldJSON
-		cfg.LogFile = oldFile
-	}()
-	var logs bytes.Buffer
-	logger := slog.New(slog.NewJSONHandler(&logs, nil))
-	cfg.Log = logger
-	slog.SetDefault(logger)
-	cfg.UseJSONHandler = true
-	cfg.LogFile = t.TempDir() + "/separate.log"
-	r, ctx, err := Start(t.Context(), time.Hour)
+}
+
+func TestNew(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "out")
 	if err != nil {
 		t.Fatal(err)
 	}
-	stopped := false
-	defer func() {
-		if !stopped {
-			r.Stop()
-		}
-	}()
-	var snapshots bytes.Buffer
-	r.output = &snapshots
-	r.tty = false
-	done := network.ObserveRateLimit(ctx, "test API", 5*time.Second)
-	done()
-	notice := snapshots.String()
-	if strings.Count(notice, "got rate limited") != 1 || strings.Contains(notice, "test API") || strings.Contains(notice, "5s") {
-		t.Fatalf("unexpected mirrored rate notice: %q", notice)
+	defer f.Close()
+	if _, err := New(f, 0); err == nil {
+		t.Fatal("zero interval accepted")
 	}
-	if strings.Count(ansi.Strip(notice), "got rate limited") != 1 {
-		t.Fatalf("rate notice was not mirrored once: %q", notice)
+	r, err := New(f, time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
 	}
-	snapshots.Reset()
+	if r.tty {
+		t.Fatal("regular file treated as a terminal")
+	}
+	time.Sleep(20 * time.Millisecond)
+	r.Event(stream.ProgressEvent{Kind: stream.ProgressChannelQueued, ChannelID: "C"})
 	r.Stop()
-	stopped = true
-	var record map[string]any
-	if err := json.Unmarshal(bytes.TrimSpace(logs.Bytes()), &record); err != nil {
-		t.Fatalf("invalid JSON: %v: %q", err, logs.String())
+	data, err := os.ReadFile(f.Name())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if record["level"] != "INFO" || record["source"] != "test API" {
-		t.Fatalf("unexpected warning: %v", record)
+	if !strings.Contains(string(data), "Runtime") {
+		t.Fatalf("no snapshot after activation: %q", data)
 	}
-	if strings.Contains(snapshots.String(), "\x1b") || !strings.Contains(snapshots.String(), "Runtime") || strings.Contains(snapshots.String(), "cancelled") {
-		t.Fatalf("bad final snapshot: %q", snapshots.String())
+	if strings.Index(string(data), "Channels") != 0 {
+		t.Fatalf("drew before the first event: %q", data)
 	}
-	select {
-	case <-r.done:
-	default:
-		t.Fatal("renderer was not joined")
+}
+
+func TestReporter_Stop(t *testing.T) {
+	t.Run("inactive prints nothing", func(t *testing.T) {
+		var out bytes.Buffer
+		r := newReporter(&out, false, func() int { return 80 })
+		r.Stop()
+		if out.Len() != 0 {
+			t.Fatalf("inactive reporter printed: %q", out.String())
+		}
+	})
+	t.Run("active prints one final snapshot and is idempotent", func(t *testing.T) {
+		var out bytes.Buffer
+		r := testReporter()
+		r.output = &out
+		r.tty = true
+		r.Stop()
+		r.Stop()
+		if strings.Count(out.String(), "Runtime") != 1 || strings.Contains(out.String(), "\x1b") {
+			t.Fatalf("final snapshot: %q", out.String())
+		}
+		if r.drawn {
+			t.Fatal("final snapshot left the panel marked as drawn")
+		}
+	})
+}
+
+func TestReporter_WithContext(t *testing.T) {
+	r := testReporter()
+	ctx := r.WithContext(context.Background())
+	if !Enabled(ctx) || len(Options(ctx)) != 1 || !network.HasRateLimitObserver(ctx) {
+		t.Fatal("reporter not attached")
 	}
+	if Enabled(context.Background()) || Options(context.Background()) != nil {
+		t.Fatal("reporter found in a bare context")
+	}
+	done := network.ObserveRateLimit(ctx, "Slack API", 7*time.Second)
+	if lines := r.lines(80); !strings.Contains(lines[2], "1 rate-limited, retry in") {
+		t.Fatalf("wait not shown: %v", lines)
+	}
+	done()
+	unknown := network.ObserveRateLimit(ctx, "Slack API", -1)
+	if lines := r.lines(80); strings.Contains(lines[2], "rate-limited") {
+		t.Fatalf("wait not cleared or unknown delay recorded: %v", lines)
+	}
+	unknown()
+}
+
+func TestPanelWriter_Write(t *testing.T) {
+	const clearSeq = "\x1b[3A\r\x1b[J"
+	t.Run("passes through before the panel is drawn", func(t *testing.T) {
+		var out bytes.Buffer
+		r := newReporter(&out, true, func() int { return 80 })
+		if _, err := io.WriteString(r.Writer(), "WARN message key=value\n"); err != nil {
+			t.Fatal(err)
+		}
+		if out.String() != "WARN message key=value\n" {
+			t.Fatalf("output %q", out.String())
+		}
+	})
+	t.Run("clears and redraws the panel around a log line", func(t *testing.T) {
+		var out bytes.Buffer
+		r := testReporter()
+		r.output = &out
+		r.tty = true
+		r.draw(false)
+		if _, err := io.WriteString(r.Writer(), "WARN failed error=\"wrapped cause\"\n"); err != nil {
+			t.Fatal(err)
+		}
+		text := out.String()
+		i := strings.Index(text, clearSeq)
+		j := strings.Index(text, "wrapped cause")
+		if i < 0 || j < i || strings.Count(text, "Runtime") != 2 || strings.LastIndex(text, "Runtime") < j || !r.drawn {
+			t.Fatalf("log/panel output %q", text)
+		}
+	})
+	t.Run("partial line is not followed by the panel", func(t *testing.T) {
+		var out bytes.Buffer
+		r := testReporter()
+		r.output = &out
+		r.tty = true
+		r.draw(false)
+		w := r.Writer()
+		io.WriteString(w, "partial")
+		if strings.Count(out.String(), "Runtime") != 1 || r.drawn {
+			t.Fatalf("panel drawn after a partial line: %q", out.String())
+		}
+		r.draw(false)
+		if strings.Count(out.String(), "Runtime") != 1 {
+			t.Fatalf("tick drew mid-line: %q", out.String())
+		}
+		io.WriteString(w, " line\n")
+		r.draw(false)
+		if !strings.Contains(out.String(), "partial line\n") || strings.Count(out.String(), "Runtime") != 2 {
+			t.Fatalf("panel not resumed: %q", out.String())
+		}
+	})
+	t.Run("non-tty writes do not add snapshots", func(t *testing.T) {
+		var out bytes.Buffer
+		r := testReporter()
+		r.output = &out
+		r.draw(false)
+		io.WriteString(r.Writer(), "INFO hello\n")
+		if strings.Count(out.String(), "Runtime") != 1 || strings.Contains(out.String(), "\x1b") {
+			t.Fatalf("output %q", out.String())
+		}
+	})
+	t.Run("long log lines are not truncated", func(t *testing.T) {
+		var out bytes.Buffer
+		r := testReporter()
+		r.output = &out
+		r.tty = true
+		r.draw(false)
+		message := strings.Repeat("x", 120)
+		io.WriteString(r.Writer(), message+"\n")
+		if !strings.Contains(out.String(), message) {
+			t.Fatalf("log line truncated: %q", out.String())
+		}
+	})
+	t.Run("concurrent writes", func(t *testing.T) {
+		r := testReporter()
+		r.tty = true
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				for range 50 {
+					io.WriteString(r.Writer(), "line\n")
+					r.draw(false)
+				}
+			})
+		}
+		wg.Wait()
+	})
 }
