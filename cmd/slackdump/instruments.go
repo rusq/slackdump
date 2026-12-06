@@ -78,15 +78,20 @@ func initLog(filename string, jsonHandler bool, verbose bool, console io.Writer)
 	return slog.Default(), nil
 }
 
-var errProgressJSONStderr = errors.New("-progress cannot share stderr with -log-json; use -log to write JSON to a file")
+var (
+	errProgressJSONStderr = errors.New("-progress cannot share stderr with -log-json; use -log to write JSON to a file")
+	errProgressLogStderr  = errors.New("-progress cannot share stderr with -log; log messages already appear above the panel")
+)
 
-// checkProgressLog rejects JSON logs on the terminal the progress panel uses.
+// checkProgressLog rejects log destinations that would write to the terminal
+// behind the progress panel: JSON logs without a file, and a log file that
+// is stderr itself.
 func checkProgressLog(logFile string, jsonHandler bool) error {
-	if !jsonHandler {
-		return nil
-	}
 	if logFile == "" {
-		return errProgressJSONStderr
+		if jsonHandler {
+			return errProgressJSONStderr
+		}
+		return nil
 	}
 	fileInfo, err := os.Stat(logFile)
 	if err != nil {
@@ -94,7 +99,7 @@ func checkProgressLog(logFile string, jsonHandler bool) error {
 	}
 	stderrInfo, err := os.Stderr.Stat()
 	if err == nil && os.SameFile(fileInfo, stderrInfo) {
-		return errProgressJSONStderr
+		return errProgressLogStderr
 	}
 	return nil
 }

@@ -101,7 +101,7 @@ func resizeTerminalTest(t *testing.T) {
 		}
 		return string(out)
 	}
-	create := exec.CommandContext(ctx, tmux, "-f", "/dev/null", "-S", socket, "new-session", "-d", "-x", "100", "-y", "25", "-s", "progress-resize", "env", "SLACKDUMP_RESIZE_CHILD=1", "SLACKDUMP_RESIZE_SOCKET="+socket, os.Args[0], "-test.run=^TestReporter_drawResize$")
+	create := exec.CommandContext(ctx, tmux, "-f", "/dev/null", "-S", socket, "new-session", "-d", "-x", "100", "-y", "25", "-s", "progress-resize", "env", "SLACKDUMP_RESIZE_CHILD=1", "SLACKDUMP_RESIZE_SOCKET="+socket, os.Args[0], "-test.run=^TestReporter_draw$/^terminal_reflow_preserves_prior_logs$")
 	if out, err := create.CombinedOutput(); err != nil {
 		t.Fatalf("create private tmux: %v: %s", err, out)
 	}

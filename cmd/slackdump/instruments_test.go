@@ -55,7 +55,8 @@ func Test_checkProgressLog(t *testing.T) {
 		{"json to new file", filepath.Join(dir, "new.log"), true, nil, false},
 		{"json to existing file", existing, true, nil, false},
 		{"json to file that is stderr", stderrFile.Name(), true, stderrFile, true},
-		{"text to file that is stderr", stderrFile.Name(), false, stderrFile, false},
+		{"text to existing file", existing, false, nil, false},
+		{"text to file that is stderr", stderrFile.Name(), false, stderrFile, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

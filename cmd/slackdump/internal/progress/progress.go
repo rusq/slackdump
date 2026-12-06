@@ -244,7 +244,7 @@ func bar(done, total, width int) string {
 	width = max(0, width)
 	filled := 0
 	if total > 0 {
-		filled = width * done / total
+		filled = min(width, width*max(0, done)/total)
 	}
 	return "[" + strings.Repeat("#", filled) + strings.Repeat("-", width-filled) + "]"
 }
@@ -267,16 +267,24 @@ func (r *Reporter) lines(width int) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	cd, ct := len(r.channelsDone), len(r.channelsSeen)
-	// Direct thread links have no channel page, so done may pass expected.
-	td, tt := r.threadsDone, max(r.threadsExpected, r.threadsDone)
+	td, tt := r.threadsDone, r.threadsExpected
 	// Channels still being read may queue more threads.
 	discovering := cd < ct
 	chCount := countLabel(cd, ct, false)
 	thCount := countLabel(td, tt, discovering)
+	// Direct thread links (resume -threads) have no channel page, so done may
+	// pass expected; the total is unknown then, and a bar would read as full.
+	openEnded := td > tt
+	if openEnded {
+		thCount = fmt.Sprintf("%d done", td)
+	}
 	const fixedWidth = len("Channels  ") + 2 + 1
 	barWidth := max(0, width-fixedWidth-max(ansi.StringWidth(chCount), ansi.StringWidth(thCount)))
 	ch := "Channels  " + bar(cd, ct, barWidth) + " " + chCount
-	th := "Threads   " + bar(td, tt, barWidth) + " " + thCount
+	th := "Threads   " + thCount
+	if !openEnded {
+		th = "Threads   " + bar(td, tt, barWidth) + " " + thCount
+	}
 	runtime := "Runtime   " + elapsed(time.Since(r.start))
 	return []string{ch, th, runtime}
 }

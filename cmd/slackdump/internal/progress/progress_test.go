@@ -104,37 +104,85 @@ func Test_elapsed(t *testing.T) {
 }
 
 func TestReporter_draw(t *testing.T) {
-	r := testReporter()
-	var out bytes.Buffer
-	r.output = &out
-	r.tty = false
-	r.active = false
-	r.draw(false)
-	if out.Len() != 0 {
-		t.Fatalf("inactive reporter drew: %q", out.String())
-	}
-	r.active = true
-	r.draw(false)
-	if out.Len() != 0 {
-		t.Fatalf("non-tty periodic snapshot: %q", out.String())
-	}
-	r.draw(true)
-	if strings.Contains(out.String(), "\x1b") || strings.Count(out.String(), "\n") != 3 {
-		t.Fatalf("non-tty final snapshot: %q", out.String())
-	}
-	out.Reset()
-	r.tty = true
-	r.width = func() int { return 35 }
-	r.draw(false)
-	r.draw(false)
-	if !strings.Contains(out.String(), "\x1b[3A\r\x1b[J") {
-		t.Fatalf("panel was not cleared: %q", out.String())
-	}
-	for _, line := range strings.Split(strings.ReplaceAll(out.String(), "\x1b[3A\r\x1b[J", ""), "\n") {
-		if len(line) > 34 {
-			t.Fatalf("line not truncated: %q", line)
+	t.Run("inactive, non-tty and tty panels", func(t *testing.T) {
+		r := testReporter()
+		var out bytes.Buffer
+		r.output = &out
+		r.tty = false
+		r.active = false
+		r.draw(false)
+		if out.Len() != 0 {
+			t.Fatalf("inactive reporter drew: %q", out.String())
 		}
-	}
+		r.active = true
+		r.draw(false)
+		if out.Len() != 0 {
+			t.Fatalf("non-tty periodic snapshot: %q", out.String())
+		}
+		r.draw(true)
+		if strings.Contains(out.String(), "\x1b") || strings.Count(out.String(), "\n") != 3 {
+			t.Fatalf("non-tty final snapshot: %q", out.String())
+		}
+		out.Reset()
+		r.tty = true
+		r.width = func() int { return 35 }
+		r.draw(false)
+		r.draw(false)
+		if !strings.Contains(out.String(), "\x1b[3A\r\x1b[J") {
+			t.Fatalf("panel was not cleared: %q", out.String())
+		}
+		for _, line := range strings.Split(strings.ReplaceAll(out.String(), "\x1b[3A\r\x1b[J", ""), "\n") {
+			if len(line) > 34 {
+				t.Fatalf("line not truncated: %q", line)
+			}
+		}
+	})
+	t.Run("bars follow the terminal width", func(t *testing.T) {
+		r := testReporter()
+		r.tty = true
+		seedPanel(r)
+		width := 60
+		r.width = func() int { return width }
+		var out bytes.Buffer
+		r.output = &out
+		r.draw(true)
+		small := strings.Split(out.String(), "\n")[0]
+		out.Reset()
+		width = 120
+		r.draw(true)
+		wide := strings.Split(out.String(), "\n")[0]
+		size := func(s string) int {
+			start, end := strings.Index(s, "["), strings.Index(s, "]")
+			if start < 0 || end < start {
+				t.Fatalf("missing bar: %q", s)
+			}
+			return end - start - 1
+		}
+		if size(small) < 1 || size(wide) <= size(small) {
+			t.Fatalf("bars did not widen: small=%q wide=%q", small, wide)
+		}
+		for _, w := range []int{1, 8, 20, 30, 40, 60, 80, 120} {
+			width = w
+			out.Reset()
+			r.draw(true)
+			lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+			if len(lines) != 3 {
+				t.Fatalf("width %d: %q", w, out.String())
+			}
+			for _, line := range lines {
+				if ansi.StringWidth(line) > panelWidth(w, true) {
+					t.Fatalf("width %d overflow: %q", w, line)
+				}
+			}
+		}
+	})
+	t.Run("terminal reflow preserves prior logs", func(t *testing.T) {
+		if os.Getenv("SLACKDUMP_RESIZE_CHILD") == "1" {
+			resizeTerminalChild(t)
+			return
+		}
+		resizeTerminalTest(t)
+	})
 }
 
 func Test_bar(t *testing.T) {
@@ -142,7 +190,7 @@ func Test_bar(t *testing.T) {
 		done, total, width int
 		want               string
 	}{
-		{0, 0, 0, "[]"}, {0, 0, 8, "[--------]"}, {3, 21, 14, "[##------------]"}, {6, 10, 10, "[######----]"}, {1, 3, -1, "[]"},
+		{0, 0, 0, "[]"}, {0, 0, 8, "[--------]"}, {3, 21, 14, "[##------------]"}, {6, 10, 10, "[######----]"}, {1, 3, -1, "[]"}, {5, 3, 4, "[####]"},
 	} {
 		if got := bar(tt.done, tt.total, tt.width); got != tt.want {
 			t.Errorf("bar(%d,%d,%d)=%q want %q", tt.done, tt.total, tt.width, got, tt.want)
@@ -168,53 +216,8 @@ func TestReporter_lines(t *testing.T) {
 		r.Result(stream.Result{Type: stream.RTThread, ChannelID: "C123", ThreadTS: ts, IsLast: true})
 	}
 	lines = r.lines(80)
-	if !strings.Contains(lines[1], "4/4") || !strings.HasPrefix(lines[2], "Runtime   ") {
+	if lines[1] != "Threads   4 done" || !strings.HasPrefix(lines[2], "Runtime   ") {
 		t.Fatalf("done past expected: %v", lines)
-	}
-}
-
-func TestReporter_drawResize(t *testing.T) {
-	if os.Getenv("SLACKDUMP_RESIZE_CHILD") == "1" {
-		resizeTerminalChild(t)
-		return
-	}
-	t.Run("terminal reflow preserves prior logs", resizeTerminalTest)
-	r := testReporter()
-	r.tty = true
-	seedPanel(r)
-	width := 60
-	r.width = func() int { return width }
-	var out bytes.Buffer
-	r.output = &out
-	r.draw(true)
-	small := strings.Split(out.String(), "\n")[0]
-	out.Reset()
-	width = 120
-	r.draw(true)
-	wide := strings.Split(out.String(), "\n")[0]
-	size := func(s string) int {
-		start, end := strings.Index(s, "["), strings.Index(s, "]")
-		if start < 0 || end < start {
-			t.Fatalf("missing bar: %q", s)
-		}
-		return end - start - 1
-	}
-	if size(small) < 1 || size(wide) <= size(small) {
-		t.Fatalf("bars did not widen: small=%q wide=%q", small, wide)
-	}
-	for _, w := range []int{1, 8, 20, 30, 40, 60, 80, 120} {
-		width = w
-		out.Reset()
-		r.draw(true)
-		lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
-		if len(lines) != 3 {
-			t.Fatalf("width %d: %q", w, out.String())
-		}
-		for _, line := range lines {
-			if ansi.StringWidth(line) > panelWidth(w, true) {
-				t.Fatalf("width %d overflow: %q", w, line)
-			}
-		}
 	}
 }
 
