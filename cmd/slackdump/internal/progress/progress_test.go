@@ -3,7 +3,6 @@ package progress
 import (
 	"bytes"
 	"context"
-	"errors"
 	"flag"
 	"io"
 	"os"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/rusq/slackdump/v4/internal/network"
 	"github.com/rusq/slackdump/v4/stream"
 )
 
@@ -25,88 +23,78 @@ func testReporter() *Reporter {
 	return r
 }
 
-func TestReporter_Event(t *testing.T) {
-	t.Run("concurrency", eventConcurrency)
-	t.Run("first event activates the panel", func(t *testing.T) {
+// seedPanel puts one channel in progress and one finished thread on r.
+func seedPanel(r *Reporter) {
+	r.Result(stream.Result{Type: stream.RTChannel, ChannelID: "C", ThreadCount: 1})
+	r.Result(stream.Result{Type: stream.RTThread, ChannelID: "C", ThreadTS: "1", IsLast: true})
+}
+
+func TestReporter_Result(t *testing.T) {
+	type counts struct {
+		seen, done, expected, threadsDone int
+	}
+	ch := func(id string, threads int, last bool) stream.Result {
+		return stream.Result{Type: stream.RTChannel, ChannelID: id, ThreadCount: threads, IsLast: last}
+	}
+	th := func(id, ts string, last bool) stream.Result {
+		return stream.Result{Type: stream.RTThread, ChannelID: id, ThreadTS: ts, IsLast: last}
+	}
+	tests := []struct {
+		name    string
+		results []stream.Result
+		want    counts
+	}{
+		{"no results", nil, counts{}},
+		{"channel pages add up queued threads", []stream.Result{ch("C", 2, false), ch("C", 3, true)}, counts{1, 1, 5, 0}},
+		{"channel in progress", []stream.Result{ch("C", 1, false)}, counts{1, 0, 1, 0}},
+		{"thread done on its last page only", []stream.Result{ch("C", 1, true), th("C", "1", false), th("C", "1", true)}, counts{1, 1, 1, 1}},
+		{"canvas discussion is one complete thread", []stream.Result{{Type: stream.RTCanvasThread, ChannelID: "F", ThreadTS: "1", IsLast: true}}, counts{0, 0, 1, 1}},
+		{"direct thread without a channel page", []stream.Result{th("C", "1", true)}, counts{0, 0, 0, 1}},
+		{"other result types are ignored", []stream.Result{{Type: stream.RTChannelInfo, ChannelID: "C"}, {Type: stream.RTSearch, Count: 5}}, counts{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newReporter(io.Discard, false, func() int { return 80 })
+			for _, res := range tt.results {
+				if err := r.Result(res); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := counts{len(r.channelsSeen), len(r.channelsDone), r.threadsExpected, r.threadsDone}
+			if got != tt.want {
+				t.Fatalf("counts = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+	t.Run("first result activates the panel", func(t *testing.T) {
 		r := newReporter(io.Discard, false, func() int { return 80 })
 		if r.isActive() {
 			t.Fatal("new reporter is active")
 		}
-		r.Event(stream.ProgressEvent{Kind: stream.ProgressInputDone})
+		r.Result(stream.Result{Type: stream.RTChannelInfo})
 		if !r.isActive() {
-			t.Fatal("event did not activate the panel")
+			t.Fatal("result did not activate the panel")
 		}
 	})
-	r := testReporter()
-	event := func(k stream.ProgressKind, c, ts string, err error) {
-		r.Event(stream.ProgressEvent{Kind: k, ChannelID: c, ThreadTS: ts, Err: err})
-	}
-	// Unknown completions must not create jobs; a thread job with an empty
-	// timestamp is still a thread for thread-specific events.
-	event(stream.ProgressChannelDone, "missing", "", nil)
-	event(stream.ProgressResultProcessed, "missing", "", errors.New("failed"))
-	event(stream.ProgressThreadDone, "missing", "", nil)
-	if len(r.channels) != 0 || len(r.threads) != 0 {
-		t.Fatal("completion created a job")
-	}
-	event(stream.ProgressThreadQueued, "empty", "", nil)
-	event(stream.ProgressThreadDone, "empty", "", nil)
-	if j := r.threads[key{"empty", ""}]; j == nil || j.pending != 0 || r.channels["empty"] != nil {
-		t.Fatal("empty thread timestamp misrouted")
-	}
-	delete(r.threads, key{"empty", ""})
-	event(stream.ProgressChannelQueued, "C", "", nil)
-	event(stream.ProgressThreadQueued, "C", "1", nil)
-	event(stream.ProgressThreadQueued, "C", "1", nil)
-	event(stream.ProgressThreadDone, "C", "1", nil)
-	if done, _ := count(r.threads); done != 0 {
-		t.Fatalf("duplicate job resolved early: %d", done)
-	}
-	event(stream.ProgressThreadDone, "C", "1", errors.New("failed"))
-	event(stream.ProgressChannelDone, "C", "", nil)
-	event(stream.ProgressInputDone, "", "", nil)
-	if r.channelDiscovering || !r.discovering {
-		t.Fatal("input close must freeze channel totals independently")
-	}
-	event(stream.ProgressDiscoveryDone, "", "", nil)
-	if done, failed := count(r.threads); done != 0 || failed != 1 {
-		t.Fatalf("got %d resolved and %d failed", done, failed)
-	}
-	if done, _ := count(r.channels); done != 1 {
-		t.Fatalf("channel scans = %d", done)
-	}
-	event(stream.ProgressThreadQueued, "C", "2", nil)
-	event(stream.ProgressResultQueued, "C", "2", nil)
-	event(stream.ProgressThreadDone, "C", "2", nil)
-	if done, _ := count(r.threads); done != 0 {
-		t.Fatal("unprocessed callback counted complete")
-	}
-	event(stream.ProgressResultProcessed, "C", "2", nil)
-	if done, _ := count(r.threads); done != 1 {
-		t.Fatal("processed callback not resolved")
-	}
-	event(stream.ProgressResultProcessed, "C", "2", errors.New("callback"))
-	if done, failed := count(r.threads); done != 0 || failed != 2 {
-		t.Fatalf("callback failure not tracked: %d %d", done, failed)
-	}
-}
-
-func eventConcurrency(t *testing.T) {
-	r := testReporter()
-	var wg sync.WaitGroup
-	for range 32 {
+	t.Run("concurrent with rendering", func(t *testing.T) {
+		r := testReporter()
+		var wg sync.WaitGroup
 		wg.Go(func() {
-			for range 50 {
-				r.Event(stream.ProgressEvent{Kind: stream.ProgressThreadQueued, ChannelID: "C", ThreadTS: "T"})
-				r.Event(stream.ProgressEvent{Kind: stream.ProgressThreadDone, ChannelID: "C", ThreadTS: "T"})
+			for i := range 500 {
+				r.Result(ch("C", 1, i == 499))
+				r.Result(th("C", "1", true))
+			}
+		})
+		wg.Go(func() {
+			for range 500 {
 				_ = r.lines(80)
 			}
 		})
-	}
-	wg.Wait()
-	if done, failed := count(r.threads); done != 1 || failed != 0 {
-		t.Fatalf("got %d %d", done, failed)
-	}
+		wg.Wait()
+		if r.threadsDone != 500 || r.threadsExpected != 500 || len(r.channelsDone) != 1 {
+			t.Fatalf("got %d/%d threads, %d channels", r.threadsDone, r.threadsExpected, len(r.channelsDone))
+		}
+	})
 }
 
 func Test_elapsed(t *testing.T) {
@@ -164,30 +152,24 @@ func Test_bar(t *testing.T) {
 
 func TestReporter_lines(t *testing.T) {
 	r := testReporter()
-	r.tty = true
-	r.channels["C123"] = &job{pending: 1}
-	r.channels["other"] = &job{}
-	r.threads[key{"C123", "1"}] = &job{}
-	r.threads[key{"C123", "2"}] = &job{pending: 1}
+	r.Result(stream.Result{Type: stream.RTChannel, ChannelID: "C123", ThreadCount: 2})
+	r.Result(stream.Result{Type: stream.RTChannel, ChannelID: "other", IsLast: true})
+	r.Result(stream.Result{Type: stream.RTThread, ChannelID: "C123", ThreadTS: "1", IsLast: true})
 	lines := r.lines(80)
-	if !strings.Contains(lines[0], "1/2 (discovering)") || !strings.Contains(lines[1], "1/2 (discovering)") || strings.Contains(strings.Join(lines, ""), "C123") || strings.Contains(strings.Join(lines, ""), "Starting") {
+	if !strings.Contains(lines[0], "1/2") || strings.Contains(lines[0], "discovering") || !strings.Contains(lines[1], "1/2 (discovering)") || strings.Contains(strings.Join(lines, ""), "C123") {
 		t.Fatalf("unexpected panel: %v", lines)
 	}
-	r.threads[key{"C123", "3"}] = &job{pending: 1}
+	r.Result(stream.Result{Type: stream.RTChannel, ChannelID: "C123", ThreadCount: 1, IsLast: true})
 	lines = r.lines(80)
-	if !strings.Contains(lines[1], "1/3 (discovering)") || strings.Contains(lines[1], "complete") {
-		t.Fatalf("growing denominator or labels: %v", lines)
+	if !strings.Contains(lines[0], "2/2") || !strings.Contains(lines[1], "1/3") || strings.Contains(lines[1], "discovering") {
+		t.Fatalf("channels finished: %v", lines)
 	}
-	r.Event(stream.ProgressEvent{Kind: stream.ProgressInputDone})
-	r.Event(stream.ProgressEvent{Kind: stream.ProgressDiscoveryDone})
-	lines = r.lines(80)
-	if strings.Contains(lines[0], "discovering") || strings.Contains(lines[1], "discovering") || !strings.Contains(lines[1], "1/3") {
-		t.Fatalf("frozen counts: %v", lines)
+	for _, ts := range []string{"2", "3", "4"} { // "4" is a direct thread link
+		r.Result(stream.Result{Type: stream.RTThread, ChannelID: "C123", ThreadTS: ts, IsLast: true})
 	}
-	r.waits[1] = time.Now().Add(time.Minute)
 	lines = r.lines(80)
-	if !strings.Contains(lines[2], "rate-limited, retry in") {
-		t.Fatalf("rate-wait lost: %v", lines)
+	if !strings.Contains(lines[1], "4/4") || !strings.HasPrefix(lines[2], "Runtime   ") {
+		t.Fatalf("done past expected: %v", lines)
 	}
 }
 
@@ -199,8 +181,7 @@ func TestReporter_drawResize(t *testing.T) {
 	t.Run("terminal reflow preserves prior logs", resizeTerminalTest)
 	r := testReporter()
 	r.tty = true
-	r.channels["C"] = &job{pending: 1}
-	r.threads[key{"C", "1"}] = &job{}
+	seedPanel(r)
 	width := 60
 	r.width = func() int { return width }
 	var out bytes.Buffer
@@ -324,7 +305,7 @@ func TestNew(t *testing.T) {
 		t.Fatal("regular file treated as a terminal")
 	}
 	time.Sleep(20 * time.Millisecond)
-	r.Event(stream.ProgressEvent{Kind: stream.ProgressChannelQueued, ChannelID: "C"})
+	r.Result(stream.Result{Type: stream.RTChannel, ChannelID: "C"})
 	r.Stop()
 	data, err := os.ReadFile(f.Name())
 	if err != nil {
@@ -366,22 +347,12 @@ func TestReporter_Stop(t *testing.T) {
 func TestReporter_WithContext(t *testing.T) {
 	r := testReporter()
 	ctx := r.WithContext(context.Background())
-	if !Enabled(ctx) || len(Options(ctx)) != 1 || !network.HasRateLimitObserver(ctx) {
+	if !Enabled(ctx) || len(Options(ctx)) != 1 {
 		t.Fatal("reporter not attached")
 	}
 	if Enabled(context.Background()) || Options(context.Background()) != nil {
 		t.Fatal("reporter found in a bare context")
 	}
-	done := network.ObserveRateLimit(ctx, "Slack API", 7*time.Second)
-	if lines := r.lines(80); !strings.Contains(lines[2], "1 rate-limited, retry in") {
-		t.Fatalf("wait not shown: %v", lines)
-	}
-	done()
-	unknown := network.ObserveRateLimit(ctx, "Slack API", -1)
-	if lines := r.lines(80); strings.Contains(lines[2], "rate-limited") {
-		t.Fatalf("wait not cleared or unknown delay recorded: %v", lines)
-	}
-	unknown()
 }
 
 func TestPanelWriter_Write(t *testing.T) {

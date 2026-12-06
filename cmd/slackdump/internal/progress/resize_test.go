@@ -39,8 +39,7 @@ func resizeTerminalChild(t *testing.T) {
 		}
 		return w
 	}
-	r.channels["C"] = &job{pending: 1}
-	r.threads[key{"C", "1"}] = &job{}
+	seedPanel(r)
 	w := r.Writer()
 	fmt.Fprintln(os.Stdout, "KEEP-PRIOR-LOG")
 	r.draw(false)

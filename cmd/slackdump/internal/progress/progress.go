@@ -20,7 +20,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"golang.org/x/term"
 
-	"github.com/rusq/slackdump/v4/internal/network"
 	"github.com/rusq/slackdump/v4/stream"
 )
 
@@ -88,7 +87,7 @@ type contextKey struct{}
 // Options returns streaming hooks for the current run, if enabled.
 func Options(ctx context.Context) []stream.Option {
 	if r, ok := ctx.Value(contextKey{}).(*Reporter); ok {
-		return []stream.Option{stream.OptProgress(r.Event)}
+		return []stream.Option{stream.OptResultFn(r.Result)}
 	}
 	return nil
 }
@@ -99,23 +98,15 @@ func Enabled(ctx context.Context) bool {
 	return ok
 }
 
-type job struct {
-	pending, callbacks int
-	failed             bool
-}
-type key struct{ channel, thread string }
-
 // Reporter owns the state and renderer for one run.
 type Reporter struct {
-	mu                 sync.Mutex
-	channels           map[string]*job
-	threads            map[key]*job
-	waits              map[uint64]time.Time
-	nextWait           uint64
-	discovering        bool
-	channelDiscovering bool
-	active             bool // set by the first event; the panel is hidden until then
-	start              time.Time
+	mu              sync.Mutex
+	channelsSeen    map[string]struct{} // channels with at least one result
+	channelsDone    map[string]struct{} // channels whose last page arrived
+	threadsExpected int                 // threads queued from channel pages
+	threadsDone     int
+	active          bool // set by the first result; the panel is hidden until then
+	start           time.Time
 
 	output io.Writer
 	tty    bool
@@ -133,20 +124,17 @@ type Reporter struct {
 
 func newReporter(output io.Writer, tty bool, width func() int) *Reporter {
 	return &Reporter{
-		channels:           make(map[string]*job),
-		threads:            make(map[key]*job),
-		waits:              make(map[uint64]time.Time),
-		discovering:        true,
-		channelDiscovering: true,
-		start:              time.Now(),
-		output:             output,
-		tty:                tty,
-		width:              width,
+		channelsSeen: make(map[string]struct{}),
+		channelsDone: make(map[string]struct{}),
+		start:        time.Now(),
+		output:       output,
+		tty:          tty,
+		width:        width,
 	}
 }
 
 // New creates a reporter that draws on out every interval.  Nothing is drawn
-// until the first stream event arrives, so output that precedes the actual
+// until the first stream result arrives, so output that precedes the actual
 // work (such as interactive login) is not disturbed.
 func New(out *os.File, interval time.Duration) (*Reporter, error) {
 	if interval <= 0 {
@@ -178,83 +166,38 @@ func New(out *os.File, interval time.Duration) (*Reporter, error) {
 	return r, nil
 }
 
-// WithContext attaches the reporter and its rate-limit observer to ctx.
+// WithContext attaches the reporter to ctx, see [Options] and [Enabled].
 func (r *Reporter) WithContext(ctx context.Context) context.Context {
-	ctx = network.WithRateLimitObserver(ctx, r.observeRateLimit)
 	return context.WithValue(ctx, contextKey{}, r)
 }
 
-// observeRateLimit records a known retry delay so the panel can show it.  The
-// returned function removes it once the wait is over.
-func (r *Reporter) observeRateLimit(_ string, delay time.Duration, _, _ bool) func() {
-	if delay < 0 {
-		return func() {}
-	}
-	r.mu.Lock()
-	r.nextWait++
-	id := r.nextWait
-	r.waits[id] = time.Now().Add(delay)
-	r.mu.Unlock()
-	return func() { r.mu.Lock(); delete(r.waits, id); r.mu.Unlock() }
-}
-
-// Event records the actual pipeline lifecycle without affecting work scheduling.
-func (r *Reporter) Event(e stream.ProgressEvent) {
+// Result counts a stream result.  It is a [stream.OptResultFn] callback, so it
+// only sees results that were processed successfully, and never fails.
+//
+// A channel is done when its last page arrives.  Each channel page reports the
+// number of threads it queued (complete threads skipped by resume excluded),
+// which adds up to the expected thread total.  A thread is done when its last
+// page arrives; a canvas discussion arrives once, already complete.
+func (r *Reporter) Result(res stream.Result) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.active = true
-	switch e.Kind {
-	case stream.ProgressInputDone:
-		if e.Err == nil {
-			r.channelDiscovering = false
+	switch res.Type {
+	case stream.RTChannel:
+		r.channelsSeen[res.ChannelID] = struct{}{}
+		r.threadsExpected += res.ThreadCount
+		if res.IsLast {
+			r.channelsDone[res.ChannelID] = struct{}{}
 		}
-		return
-	case stream.ProgressDiscoveryDone:
-		if e.Err == nil {
-			r.discovering = false
+	case stream.RTThread:
+		if res.IsLast {
+			r.threadsDone++
 		}
-		return
+	case stream.RTCanvasThread:
+		r.threadsExpected++
+		r.threadsDone++
 	}
-
-	var j *job
-	switch e.Kind {
-	case stream.ProgressChannelQueued, stream.ProgressChannelDone:
-		j = r.channels[e.ChannelID]
-		if j == nil && e.Kind == stream.ProgressChannelQueued {
-			j = new(job)
-			r.channels[e.ChannelID] = j
-		}
-	case stream.ProgressThreadQueued, stream.ProgressThreadDone:
-		k := key{e.ChannelID, e.ThreadTS}
-		j = r.threads[k]
-		if j == nil && e.Kind == stream.ProgressThreadQueued {
-			j = new(job)
-			r.threads[k] = j
-		}
-	case stream.ProgressResultQueued, stream.ProgressResultProcessed:
-		if e.ThreadTS == "" {
-			j = r.channels[e.ChannelID]
-		} else {
-			j = r.threads[key{e.ChannelID, e.ThreadTS}]
-		}
-	}
-	if j == nil {
-		return
-	}
-	switch e.Kind {
-	case stream.ProgressChannelQueued, stream.ProgressThreadQueued:
-		j.pending++
-	case stream.ProgressChannelDone, stream.ProgressThreadDone:
-		j.pending--
-		j.failed = j.failed || e.Err != nil
-	case stream.ProgressResultQueued:
-		j.callbacks++
-	case stream.ProgressResultProcessed:
-		if j.callbacks > 0 {
-			j.callbacks--
-		}
-		j.failed = j.failed || e.Err != nil
-	}
+	return nil
 }
 
 func (r *Reporter) isActive() bool {
@@ -297,17 +240,6 @@ func (w panelWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func count[K comparable](jobs map[K]*job) (done, failed int) {
-	for _, j := range jobs {
-		if j.failed {
-			failed++
-		} else if j.pending == 0 && j.callbacks == 0 {
-			done++
-		}
-	}
-	return
-}
-
 func bar(done, total, width int) string {
 	width = max(0, width)
 	filled := 0
@@ -317,13 +249,10 @@ func bar(done, total, width int) string {
 	return "[" + strings.Repeat("#", filled) + strings.Repeat("-", width-filled) + "]"
 }
 
-func countLabel(done, total, failed int, discovering bool) string {
+func countLabel(done, total int, discovering bool) string {
 	label := fmt.Sprintf("%d/%d", done, total)
 	if discovering {
 		label += " (discovering)"
-	}
-	if failed > 0 {
-		label += fmt.Sprintf("; %d failed", failed)
 	}
 	return label
 }
@@ -337,28 +266,18 @@ func elapsed(d time.Duration) string {
 func (r *Reporter) lines(width int) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	cd, cf := count(r.channels)
-	td, tf := count(r.threads)
-	chCount := countLabel(cd, len(r.channels), cf, r.channelDiscovering)
-	thCount := countLabel(td, len(r.threads), tf, r.discovering)
+	cd, ct := len(r.channelsDone), len(r.channelsSeen)
+	// Direct thread links have no channel page, so done may pass expected.
+	td, tt := r.threadsDone, max(r.threadsExpected, r.threadsDone)
+	// Channels still being read may queue more threads.
+	discovering := cd < ct
+	chCount := countLabel(cd, ct, false)
+	thCount := countLabel(td, tt, discovering)
 	const fixedWidth = len("Channels  ") + 2 + 1
 	barWidth := max(0, width-fixedWidth-max(ansi.StringWidth(chCount), ansi.StringWidth(thCount)))
-	ch := "Channels  " + bar(cd, len(r.channels), barWidth) + " " + chCount
-	th := "Threads   " + bar(td, len(r.threads), barWidth) + " " + thCount
+	ch := "Channels  " + bar(cd, ct, barWidth) + " " + chCount
+	th := "Threads   " + bar(td, tt, barWidth) + " " + thCount
 	runtime := "Runtime   " + elapsed(time.Since(r.start))
-	if len(r.waits) > 0 {
-		var earliest time.Time
-		for _, until := range r.waits {
-			if earliest.IsZero() || until.Before(earliest) {
-				earliest = until
-			}
-		}
-		left := time.Until(earliest).Round(time.Second)
-		if left < 0 {
-			left = 0
-		}
-		runtime += fmt.Sprintf(" | %d rate-limited, retry in %s", len(r.waits), left)
-	}
 	return []string{ch, th, runtime}
 }
 
@@ -387,7 +306,7 @@ func panelWidth(terminalWidth int, tty bool) int {
 	return 80
 }
 
-// drawLocked draws the panel.  It does nothing before the first event, or
+// drawLocked draws the panel.  It does nothing before the first result, or
 // while a log line is unfinished, so the panel never lands mid-line.  When the
 // output is not a terminal, only the final snapshot is written, so redirected
 // output is not filled with periodic snapshots.

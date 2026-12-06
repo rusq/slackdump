@@ -891,7 +891,7 @@ func Test_runArchiveAndCleanup(t *testing.T) {
 		reporter, err := progress.New(wr, time.Hour)
 		require.NoError(t, err)
 		ctx := reporter.WithContext(t.Context())
-		reporter.Event(stream.ProgressEvent{Kind: stream.ProgressInputDone}) // show the panel
+		reporter.Result(stream.Result{Type: stream.RTChannel, ChannelID: "C"}) // show the panel
 		getter := &blockedFileGetter{make(chan struct{}), make(chan struct{})}
 		dl := fileproc.NewDownloader(ctx, true, getter, fsadapter.NewDirectory(t.TempDir()), slog.Default())
 		filer := fileproc.NewWithPathFn(dl, func(*slack.Channel, *slack.File) string { return "file.dat" })
@@ -955,7 +955,7 @@ func Test_runArchiveAndCleanup(t *testing.T) {
 		reporter, err := progress.New(wr, time.Hour)
 		require.NoError(t, err)
 		ctx := reporter.WithContext(t.Context())
-		reporter.Event(stream.ProgressEvent{Kind: stream.ProgressInputDone}) // show the panel
+		reporter.Result(stream.Result{Type: stream.RTChannel, ChannelID: "C"}) // show the panel
 		runner := &blockingRunner{make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})}
 		dedupeStarted, releaseDedupe := make(chan struct{}), make(chan struct{})
 		old := runDedupe
