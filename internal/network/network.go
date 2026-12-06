@@ -38,6 +38,10 @@ const (
 	defNumAttempts = 3
 )
 
+// retryableSlackCodes are Slack API error codes treated as transient under
+// the RetryReadOnly policy.
+var retryableSlackCodes = []string{"invalid_auth", "fatal_error", "internal_error", "service_unavailable"}
+
 var (
 	// maxAllowedWaitTime is the maximum time to wait for a transient error.
 	// The wait time for a transient error depends on the current retry
@@ -156,7 +160,7 @@ func WithRetry(ctx context.Context, lim *rate.Limiter, maxAttempts int, fn func(
 			}
 		}
 		switch {
-		case slackCode == "invalid_auth" || slackCode == "fatal_error" || slackCode == "internal_error" || slackCode == "service_unavailable":
+		case slices.Contains(retryableSlackCodes, slackCode):
 			delay := wait(attempt)
 			slog.WarnContext(ctx, "got retryable Slack API error, sleeping", "error", cbErr, "delay", delay.String())
 			if err := SleepCtx(ctx, delay); err != nil {

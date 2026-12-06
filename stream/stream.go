@@ -105,6 +105,9 @@ func (r Result) String() string {
 type rateLimits struct {
 	channels    *rate.Limiter
 	threads     *rate.Limiter
+	members     *rate.Limiter // conversations.members (Tier 4)
+	files       *rate.Limiter // files.info (Tier 4)
+	canvas      *rate.Limiter // canvas thread roots (edge, undocumented)
 	users       *rate.Limiter
 	userinfo    *rate.Limiter
 	searchmsg   *rate.Limiter
@@ -116,6 +119,9 @@ func limits(l network.Limits) rateLimits {
 	return rateLimits{
 		channels:    network.NewLimiter(network.Tier3, l.Tier3.Burst, int(l.Tier3.Boost)),
 		threads:     network.NewLimiter(network.Tier3, l.Tier3.Burst, int(l.Tier3.Boost)),
+		members:     network.NewLimiter(network.Tier4, l.Tier4.Burst, int(l.Tier4.Boost)),
+		files:       network.NewLimiter(network.Tier4, l.Tier4.Burst, int(l.Tier4.Boost)),
+		canvas:      network.NewLimiter(network.Tier3, l.Tier3.Burst, int(l.Tier3.Boost)),
 		users:       network.NewLimiter(network.Tier2, l.Tier2.Burst, int(l.Tier2.Boost)),
 		userinfo:    network.NewLimiter(network.Tier4, l.Tier4.Burst, int(l.Tier4.Boost)),
 		searchmsg:   network.NewLimiter(network.Tier2, l.Tier2.Burst, int(l.Tier2.Boost)),

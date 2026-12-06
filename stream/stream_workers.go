@@ -270,7 +270,7 @@ func (cs *Stream) canvasFile(ctx context.Context, proc processor.Conversations, 
 		return nil
 	}
 	var file *slack.File
-	if err := network.WithRetry(ctx, cs.limits.channels, cs.limits.tier.Tier3.Retries, func(ctx context.Context) error {
+	if err := network.WithRetry(ctx, cs.limits.files, cs.limits.tier.Tier4.Retries, func(ctx context.Context) error {
 		var err error
 		file, _, _, err = cs.client.GetFileInfoContext(ctx, fileID, 0, 1)
 		return err
@@ -298,7 +298,7 @@ func (cs *Stream) canvasDiscussions(ctx context.Context, proc processor.Conversa
 		return newAPIError("canvas.threadRoots", client.ErrOpNotSupported)
 	}
 	var roots []slack.Message
-	if err := network.WithRetry(ctx, cs.limits.channels, cs.limits.tier.Tier3.Retries, func(ctx context.Context) error {
+	if err := network.WithRetry(ctx, cs.limits.canvas, cs.limits.tier.Tier3.Retries, func(ctx context.Context) error {
 		var err error
 		roots, err = canvasClient.CanvasThreadRoots(ctx, fileID)
 		return err
