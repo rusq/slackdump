@@ -13,6 +13,9 @@ on:
 # 2. https://github.com/docker/metadata-action?tab=readme-ov-file#typeraw
 # 3. 
 
+permissions:
+  contents: read
+
 jobs:
     push_to_dockerhub:
         name: Push image to dockerhub

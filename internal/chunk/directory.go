@@ -382,7 +382,13 @@ func (d *Directory) filename(id FileID) (string, error) {
 	if !id.Valid() {
 		return "", fmt.Errorf("%w: %q", ErrInvalidFileID, id)
 	}
-	filename := filepath.Join(d.dir, string(id)+ChunkExt)
+	// filepath.Base is redundant after Valid, but it is a sanitiser that
+	// static analysers (CodeQL go/path-injection) recognise.
+	name := filepath.Base(string(id))
+	if name != string(id) {
+		return "", fmt.Errorf("%w: %q", ErrInvalidFileID, id)
+	}
+	filename := filepath.Join(d.dir, name+ChunkExt)
 	// defence in depth: ensure that the resulting path is within the directory.
 	if rel, err := filepath.Rel(d.dir, filename); err != nil || !filepath.IsLocal(rel) {
 		return "", fmt.Errorf("%w: %q", ErrInvalidFileID, id)

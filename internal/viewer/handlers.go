@@ -226,22 +226,32 @@ func (v *Viewer) postRedirectHandler(w http.ResponseWriter, r *http.Request, id 
 	ts := r.PathValue("ts")
 	if ts == "" || isInvalid(ts) {
 		lg.Error("invalid ts", "ts", ts)
-		http.Redirect(w, r, "/"+id, http.StatusSeeOther)
+		http.Redirect(w, r, v.rts.Channel(id), http.StatusSeeOther)
 		return
 	}
 	if strings.HasPrefix(ts, "p") {
+		msgTS := structures.ThreadIDtoTS(ts)
+		if msgTS == "" {
+			lg.Error("invalid message id", "ts", ts)
+			http.Redirect(w, r, v.rts.Channel(id), http.StatusSeeOther)
+			return
+		}
 		values := r.URL.Query()
 		if vts := values.Get("thread_ts"); vts != "" {
+			if !structures.IsValidSlackTS(vts) {
+				lg.Error("invalid thread_ts", "thread_ts", vts)
+				http.Redirect(w, r, v.rts.Channel(id), http.StatusSeeOther)
+				return
+			}
 			// in this case the initial p value refers to a message within the thread
 			// https://ora600.slack.com/archives/CHY5HUESG/p1738580940349469?thread_ts=1737716342.919259&cid=CHY5HUESG
 			lg.Debug("redirecting to thread message", "ts", vts)
-			http.Redirect(w, r, v.rts.ThreadMessage(id, vts, structures.ThreadIDtoTS(ts)), http.StatusSeeOther)
+			http.Redirect(w, r, v.rts.ThreadMessage(id, vts, msgTS), http.StatusSeeOther)
 		} else {
 			// p refers to a message within the channel.
 			// https: //ora600.slack.com/archives/DHMAB25DY/p1710063528879959
 			lg.Debug("redirecting to channel message", "ts", ts)
-			ts = structures.ThreadIDtoTS(ts)
-			http.Redirect(w, r, v.rts.ChannelMessage(id, ts), http.StatusSeeOther)
+			http.Redirect(w, r, v.rts.ChannelMessage(id, msgTS), http.StatusSeeOther)
 		}
 		return
 	}
