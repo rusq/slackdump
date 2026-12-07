@@ -738,6 +738,11 @@ func TestViewer_postRedirectHandler(t *testing.T) {
 			wantLocation: "/archives/C1",
 		},
 		{
+			name:         "invalid ts",
+			ts:           "~x",
+			wantLocation: "/archives/C1",
+		},
+		{
 			name:         "short message id does not panic",
 			ts:           "p123",
 			wantLocation: "/archives/C1",

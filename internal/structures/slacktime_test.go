@@ -81,7 +81,7 @@ func Test_FormatSlackTS(t *testing.T) {
 	}
 }
 
-func Test_parseThreadID(t *testing.T) {
+func Test_ParseThreadID(t *testing.T) {
 	type args struct {
 		threadID string
 	}
@@ -136,7 +136,7 @@ func Test_parseThreadID(t *testing.T) {
 	}
 }
 
-func TestThreadIDtoTS(t *testing.T) {
+func Test_ThreadIDtoTS(t *testing.T) {
 	tests := []struct {
 		name     string
 		threadID string
@@ -159,7 +159,7 @@ func TestThreadIDtoTS(t *testing.T) {
 	}
 }
 
-func TestIsValidSlackTS(t *testing.T) {
+func Test_IsValidSlackTS(t *testing.T) {
 	tests := []struct {
 		name string
 		ts   string

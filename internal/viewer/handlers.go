@@ -226,7 +226,7 @@ func (v *Viewer) postRedirectHandler(w http.ResponseWriter, r *http.Request, id 
 	ts := r.PathValue("ts")
 	if ts == "" || isInvalid(ts) {
 		lg.Error("invalid ts", "ts", ts)
-		http.Redirect(w, r, "/"+id, http.StatusSeeOther)
+		http.Redirect(w, r, v.rts.Channel(id), http.StatusSeeOther)
 		return
 	}
 	if strings.HasPrefix(ts, "p") {

@@ -29,6 +29,11 @@ func TestRoutes_RewriteSlackURL(t *testing.T) {
 			want: "/archives/C12341#1738580940.349469",
 		},
 		{
+			name: "short message id falls back to channel",
+			src:  "https://example.com/archives/C12341/p123",
+			want: "/archives/C12341",
+		},
+		{
 			name: "user link",
 			src:  "https://example.com/team/U123",
 			want: "/team/U123",
