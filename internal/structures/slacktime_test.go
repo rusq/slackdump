@@ -115,6 +115,12 @@ func Test_parseThreadID(t *testing.T) {
 			time.Time{},
 			true,
 		},
+		{
+			"too short",
+			args{"p123"},
+			time.Time{},
+			true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -125,6 +131,52 @@ func Test_parseThreadID(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("parseThreadID() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestThreadIDtoTS(t *testing.T) {
+	tests := []struct {
+		name     string
+		threadID string
+		want     string
+	}{
+		{"valid", "p1577694990000400", "1577694990.000400"},
+		{"empty", "", ""},
+		{"no p prefix", "1577694990000400", ""},
+		{"not a number", "p1577694x90000400", ""},
+		{"too short", "p123", ""},
+		{"just p", "p", ""},
+		{"minimum length", "p15776949901", "1577694990.1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ThreadIDtoTS(tt.threadID); got != tt.want {
+				t.Errorf("ThreadIDtoTS(%q) = %q, want %q", tt.threadID, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestIsValidSlackTS(t *testing.T) {
+	tests := []struct {
+		name string
+		ts   string
+		want bool
+	}{
+		{"valid", "1737716342.919259", true},
+		{"empty", "", false},
+		{"no fraction", "1737716342", false},
+		{"short fraction", "1737716342.9", false},
+		{"open redirect", "//evil.com", false},
+		{"trailing garbage", "1737716342.919259/x", false},
+		{"leading garbage", "x1737716342.919259", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IsValidSlackTS(tt.ts); got != tt.want {
+				t.Errorf("IsValidSlackTS(%q) = %v, want %v", tt.ts, got, tt.want)
 			}
 		})
 	}

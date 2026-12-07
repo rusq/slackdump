@@ -712,3 +712,52 @@ func TestViewer_newFileHandler(t *testing.T) {
 		})
 	}
 }
+
+func TestViewer_postRedirectHandler(t *testing.T) {
+	tests := []struct {
+		name         string
+		ts           string
+		query        string
+		wantLocation string
+	}{
+		{
+			name:         "channel message",
+			ts:           "p1710063528879959",
+			wantLocation: "/archives/C1#1710063528.879959",
+		},
+		{
+			name:         "thread message",
+			ts:           "p1738580940349469",
+			query:        "?thread_ts=1737716342.919259",
+			wantLocation: "/archives/C1/1737716342.919259#1738580940.349469",
+		},
+		{
+			name:         "malicious thread_ts",
+			ts:           "p1738580940349469",
+			query:        "?thread_ts=//evil.com",
+			wantLocation: "/archives/C1",
+		},
+		{
+			name:         "short message id does not panic",
+			ts:           "p123",
+			wantLocation: "/archives/C1",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newHandlerTestViewer(newViewerRouteSource())
+			req := httptest.NewRequest(http.MethodGet, "/archives/C1/"+tt.ts+tt.query, nil)
+			req.SetPathValue("ts", tt.ts)
+			rr := httptest.NewRecorder()
+
+			v.postRedirectHandler(rr, req, "C1")
+
+			if rr.Code != http.StatusSeeOther {
+				t.Fatalf("postRedirectHandler() status = %d, want %d", rr.Code, http.StatusSeeOther)
+			}
+			if got := rr.Header().Get("Location"); got != tt.wantLocation {
+				t.Errorf("postRedirectHandler() Location = %q, want %q", got, tt.wantLocation)
+			}
+		})
+	}
+}

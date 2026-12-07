@@ -239,6 +239,26 @@ func TestIsValidSlackURL(t *testing.T) {
 			args{""},
 			false,
 		},
+		{
+			"enterprise grid host",
+			args{"https://ora600.enterprise.slack.com/archives/CHM82GF99"},
+			true,
+		},
+		{
+			"unescaped dot exploited",
+			args{"https://ora600Xslack.com/archives/CHM82GF99"},
+			false,
+		},
+		{
+			"lookalike domain",
+			args{"https://evil-slack.com/archives/CHM82GF99"},
+			false,
+		},
+		{
+			"unanchored prefix",
+			args{"xhttps://ora600.slack.com/archives/CHM82GF99"},
+			false,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
