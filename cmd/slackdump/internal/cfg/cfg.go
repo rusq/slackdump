@@ -17,9 +17,12 @@
 package cfg
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"log"
 	"log/slog"
 	"os"
 	"regexp"
@@ -92,8 +95,92 @@ var (
 	Version BuildInfo // version propagated by main package.
 )
 
+var builtinConsole bool
+var builtinConsoleFlags int
+var builtinConsolePrefix string
+
 func init() {
+	originalHandler := slog.Default().Handler()
 	enableLogColors(os.Getenv("NOCOLOR"))
+	builtinConsole = slog.Default().Handler() == originalHandler
+	builtinConsoleFlags, builtinConsolePrefix = log.Flags(), log.Prefix()
+}
+
+// SetConsoleWriter redirects the console log output, coloured or not, to w.
+// Both [Log] and the default slog logger follow, because they share the
+// console handler set up at startup.
+func SetConsoleWriter(w io.Writer) {
+	if builtinConsole {
+		// Go's default slog handler writes through the standard logger.
+		log.SetOutput(w)
+		return
+	}
+	pterm.DefaultLogger.Writer = w
+}
+
+// ConsoleLogHandler creates an independent Info-level handler with the
+// original console style, writing to w instead of the global logger's writer.
+func ConsoleLogHandler(w io.Writer) slog.Handler {
+	if builtinConsole {
+		return &plainConsoleHandler{logger: log.New(w, builtinConsolePrefix, builtinConsoleFlags)}
+	}
+	l := pterm.DefaultLogger.WithWriter(w)
+	l.Level = pterm.LogLevelInfo
+	return pterm.NewSlogHandler(l)
+}
+
+// plainConsoleHandler uses an independent standard logger so the original
+// no-color prefix and timestamp remain intact without recursion via slog.  It
+// prints records like Go's default handler: "LEVEL message key=value ...".
+type plainConsoleHandler struct {
+	logger *log.Logger
+	ops    []func(slog.Handler) slog.Handler // WithAttrs/WithGroup, in order
+}
+
+func (h *plainConsoleHandler) Enabled(_ context.Context, level slog.Level) bool {
+	return level >= slog.LevelInfo
+}
+
+func (h *plainConsoleHandler) Handle(ctx context.Context, record slog.Record) error {
+	var attrs strings.Builder
+	var th slog.Handler = slog.NewTextHandler(&attrs, &slog.HandlerOptions{
+		Level: slog.LevelDebug,
+		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+			if len(groups) == 0 && (a.Key == slog.TimeKey || a.Key == slog.LevelKey || a.Key == slog.MessageKey) {
+				return slog.Attr{}
+			}
+			return a
+		},
+	})
+	for _, op := range h.ops {
+		th = op(th)
+	}
+	if err := th.Handle(ctx, record); err != nil {
+		return err
+	}
+	line := record.Level.String() + " " + record.Message
+	if s := strings.TrimSpace(attrs.String()); s != "" {
+		line += " " + s
+	}
+	return h.logger.Output(2, line)
+}
+
+func (h *plainConsoleHandler) with(op func(slog.Handler) slog.Handler) *plainConsoleHandler {
+	return &plainConsoleHandler{logger: h.logger, ops: append(h.ops[:len(h.ops):len(h.ops)], op)}
+}
+
+func (h *plainConsoleHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	if len(attrs) == 0 {
+		return h
+	}
+	return h.with(func(next slog.Handler) slog.Handler { return next.WithAttrs(attrs) })
+}
+
+func (h *plainConsoleHandler) WithGroup(name string) slog.Handler {
+	if name == "" {
+		return h
+	}
+	return h.with(func(next slog.Handler) slog.Handler { return next.WithGroup(name) })
 }
 
 func enableLogColors(strNocolor string) {

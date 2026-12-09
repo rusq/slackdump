@@ -20,6 +20,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"os"
@@ -47,6 +48,7 @@ import (
 	"github.com/rusq/slackdump/v4/cmd/slackdump/internal/list"
 	"github.com/rusq/slackdump/v4/cmd/slackdump/internal/man"
 	"github.com/rusq/slackdump/v4/cmd/slackdump/internal/mcp"
+	"github.com/rusq/slackdump/v4/cmd/slackdump/internal/progress"
 	"github.com/rusq/slackdump/v4/cmd/slackdump/internal/resume"
 	"github.com/rusq/slackdump/v4/cmd/slackdump/internal/ui"
 	"github.com/rusq/slackdump/v4/cmd/slackdump/internal/view"
@@ -207,8 +209,20 @@ func invoke(cmd *base.Command, args []string) error {
 	ctx, task := trace.NewTask(ctx, "command")
 	defer task.End()
 
+	// progress must be set up before logging: its panel owns the console.
+	var console io.Writer
+	if reporter, err := startProgress(cmd); err != nil {
+		base.SetExitStatus(base.SInvalidParameters)
+		return err
+	} else if reporter != nil {
+		// registered before initLog, so it stops before the log file closes.
+		base.AtExit(reporter.Stop)
+		ctx = reporter.WithContext(ctx)
+		console = reporter.Writer()
+	}
+
 	// initialise default logging.
-	if lg, err := initLog(cfg.LogFile, cfg.UseJSONHandler, cfg.Verbose); err != nil {
+	if lg, err := initLog(cfg.LogFile, cfg.UseJSONHandler, cfg.Verbose, console); err != nil {
 		base.SetExitStatus(base.SInitializationError)
 		return err
 	} else {
@@ -227,6 +241,25 @@ func invoke(cmd *base.Command, args []string) error {
 	}
 	trace.Log(ctx, "command", fmt.Sprint("Running ", cmd.Name(), " command"))
 	return cmd.Run(ctx, cmd, args)
+}
+
+// startProgress starts the progress reporter if the command has the progress
+// flags and they are set.  It returns nil if progress is disabled.
+func startProgress(cmd *base.Command) (*progress.Reporter, error) {
+	pf, err := progress.FlagsFrom(&cmd.Flag)
+	if err != nil {
+		return nil, err
+	}
+	if err := pf.Validate(); err != nil {
+		return nil, err
+	}
+	if !pf.Enabled {
+		return nil, nil
+	}
+	if err := checkProgressLog(cfg.LogFile, cfg.UseJSONHandler); err != nil {
+		return nil, err
+	}
+	return progress.New(os.Stderr, pf.Interval)
 }
 
 func parseFlags(cmd *base.Command, args []string) ([]string, error) {

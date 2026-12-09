@@ -119,3 +119,5 @@ no-op before setting up a Slack API session.
 
 __NOTE__: Resume is in beta and may not work as expected. Please report any
 issues on GitHub.
+
+Use `-progress` to show channel and thread progress on stderr. The panel appears once fetching starts and is redrawn every `-progress-interval` (default `5s`; it must be positive). Log messages, including Slack rate-limit notices, print as usual above the panel; the per-item `stream` messages it replaces are logged at debug level. With `-log`, the file receives the full log as usual, and messages at info level and above also appear on the terminal. `-log` must point to a file other than stderr, and `-log-json` needs such a file, as the log cannot share the terminal with the panel. When stderr is not a terminal, only a final summary is written at the end of the run.

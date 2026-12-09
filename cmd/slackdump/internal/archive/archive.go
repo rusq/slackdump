@@ -31,6 +31,7 @@ import (
 	"github.com/rusq/slackdump/v4/cmd/slackdump/internal/bootstrap"
 	"github.com/rusq/slackdump/v4/cmd/slackdump/internal/cfg"
 	"github.com/rusq/slackdump/v4/cmd/slackdump/internal/golang/base"
+	"github.com/rusq/slackdump/v4/cmd/slackdump/internal/progress"
 	"github.com/rusq/slackdump/v4/internal/chunk"
 	"github.com/rusq/slackdump/v4/internal/chunk/backend/dbase"
 	"github.com/rusq/slackdump/v4/internal/chunk/backend/dbase/repository"
@@ -57,7 +58,10 @@ var CmdArchive = &base.Command{
 	PrintFlags:  true,
 }
 
+var progressFlags progress.Flags
+
 func init() {
+	progressFlags.Bind(&CmdArchive.Flag)
 	CmdArchive.Wizard = archiveWizard
 }
 
@@ -67,9 +71,8 @@ func RunArchive(ctx context.Context, cmd *base.Command, args []string) error {
 	cfg.WarnLegacy(ctx, cfg.Log, "archive")
 	if cfg.UseChunkFiles {
 		return runChunkArchive(ctx, cmd, args)
-	} else {
-		return runDBArchive(ctx, cmd, args)
 	}
+	return runDBArchive(ctx, cmd, args)
 }
 
 func runChunkArchive(ctx context.Context, _ *base.Command, args []string) error {
@@ -100,7 +103,11 @@ func runChunkArchive(ctx context.Context, _ *base.Command, args []string) error 
 	if err != nil {
 		return err
 	}
-	defer ctrl.Close()
+	defer func() {
+		if closeErr := ctrl.Close(); closeErr != nil {
+			cfg.Log.ErrorContext(ctx, "failed to close archive", "error", closeErr)
+		}
+	}()
 	if err := ctrl.RunNoTransform(ctx, list); err != nil {
 		base.SetExitStatus(base.SApplicationError)
 		return err
@@ -226,10 +233,11 @@ func DBController(ctx context.Context, sessionName string, conn *sqlx.DB, client
 	sopts := []stream.Option{
 		stream.OptLatest(time.Time(cfg.Latest)),
 		stream.OptOldest(time.Time(cfg.Oldest)),
-		stream.OptResultFn(resultLogger(lg)),
+		stream.OptResultFn(resultLogger(ctx, lg)),
 		stream.OptFailOnNonCritError(cfg.FailOnNonCritical),
 	}
 	sopts = append(sopts, streamOpts...)
+	sopts = append(sopts, progress.Options(ctx)...)
 	// start attachment downloader
 	dl := fileproc.NewDownloader(
 		ctx,
@@ -291,10 +299,11 @@ func ArchiveController(ctx context.Context, cd *chunk.Directory, client client.S
 	sopts := []stream.Option{
 		stream.OptLatest(time.Time(cfg.Latest)),
 		stream.OptOldest(time.Time(cfg.Oldest)),
-		stream.OptResultFn(resultLogger(lg)),
+		stream.OptResultFn(resultLogger(ctx, lg)),
 		stream.OptFailOnNonCritError(cfg.FailOnNonCritical),
 	}
 	sopts = append(sopts, opts...)
+	sopts = append(sopts, progress.Options(ctx)...)
 
 	// start attachment downloader
 	dl := fileproc.NewDownloader(
@@ -339,9 +348,15 @@ func ArchiveController(ctx context.Context, cd *chunk.Directory, client client.S
 	return ctrl, nil
 }
 
-func resultLogger(lg *slog.Logger) func(sr stream.Result) error {
+// resultLogger logs each stream result.  The progress panel already shows
+// them, so they are logged at Debug level while it is on.
+func resultLogger(ctx context.Context, lg *slog.Logger) func(sr stream.Result) error {
+	level := slog.LevelInfo
+	if progress.Enabled(ctx) {
+		level = slog.LevelDebug
+	}
 	return func(sr stream.Result) error {
-		lg.Info("stream", "result", sr.String())
+		lg.Log(ctx, level, "stream", "result", sr.String())
 		return nil
 	}
 }

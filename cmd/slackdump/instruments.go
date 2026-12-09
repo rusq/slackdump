@@ -16,7 +16,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"os"
@@ -33,7 +35,10 @@ import (
 // an error, if any. The stop function must be called in the deferred call, it
 // will close the log file, if it is open. If the error is returned the stop
 // function is nil.
-func initLog(filename string, jsonHandler bool, verbose bool) (*slog.Logger, error) {
+//
+// console, when not nil, is where console log output goes while the progress
+// panel is shown: with a log file, Info and above are also printed there.
+func initLog(filename string, jsonHandler bool, verbose bool, console io.Writer) (*slog.Logger, error) {
 	if verbose {
 		cfg.SetDebugLevel()
 	}
@@ -55,6 +60,9 @@ func initLog(filename string, jsonHandler bool, verbose bool) (*slog.Logger, err
 		if jsonHandler {
 			h = slog.NewJSONHandler(lf, opts)
 		}
+		if console != nil {
+			h = slog.NewMultiHandler(h, cfg.ConsoleLogHandler(console))
+		}
 
 		sl := slog.New(h)
 		slog.SetDefault(sl)
@@ -63,9 +71,37 @@ func initLog(filename string, jsonHandler bool, verbose bool) (*slog.Logger, err
 				slog.Error("failed to close the log file", "error", err)
 			}
 		})
+	} else if console != nil {
+		cfg.SetConsoleWriter(console)
 	}
 
 	return slog.Default(), nil
+}
+
+var (
+	errProgressJSONStderr = errors.New("-progress cannot share stderr with -log-json; use -log to write JSON to a file")
+	errProgressLogStderr  = errors.New("-progress cannot share stderr with -log; log messages already appear above the panel")
+)
+
+// checkProgressLog rejects log destinations that would write to the terminal
+// behind the progress panel: JSON logs without a file, and a log file that
+// is stderr itself.
+func checkProgressLog(logFile string, jsonHandler bool) error {
+	if logFile == "" {
+		if jsonHandler {
+			return errProgressJSONStderr
+		}
+		return nil
+	}
+	fileInfo, err := os.Stat(logFile)
+	if err != nil {
+		return nil // file does not exist yet, so it can't be stderr
+	}
+	stderrInfo, err := os.Stderr.Stat()
+	if err == nil && os.SameFile(fileInfo, stderrInfo) {
+		return errProgressLogStderr
+	}
+	return nil
 }
 
 // initTrace initialises the tracing.  If the filename is not empty, the file
