@@ -50,7 +50,10 @@ Typical use scenarios:
 * create a Slack Export archive without admin access;
 * create incremental Slack archives, which is particularly useful for free
   workspaces with 90-day limits;
-* save your favourite emojis; AND
+* save your favourite emojis;
+* keep your Slack status active (green) for free, without paying for a
+  "keep me green" service or handing your Slack session to a third-party
+  server (`slackdump tools lookalive`); AND
 * analyse you Slack data with AI Agent using [Slackdump MCP Server](#slackdump-mcp-server).
 
 There are several modes of operation
@@ -68,6 +71,7 @@ There are several modes of operation
    supporting mcp over STDIO or HTTP.
 1. Database tools: merge multiple archives, remove duplicates, and clean up
    unfinished sessions (`slackdump tools merge/dedupe/cleanup`).
+1. Keeping your Slack presence active (`slackdump tools lookalive`).
 
 Run `slackdump help` to see all available options.
 
@@ -288,6 +292,21 @@ slackdump view <ZIP-archive or directory>
 No, unfortunately you can't.  Slack doesn't allow to export data older than 90
 days for free workspaces, the API does not return any data before 90 days for
 workspaces on the Free plan.
+
+#### Can Slackdump keep my Slack status green?
+
+Yes, for free:
+
+```shell
+slackdump tools lookalive
+```
+
+It keeps your presence active while it runs, the same way the Slack client
+does, without moving the mouse.  Unlike paid "keep me green" services, it runs
+on your machine with your saved Slackdump credentials: your Slack session token
+and cookie are never sent to anyone else's server.  It works only while your
+computer is on and Slackdump is running.  See [Keeping Presence
+Active](doc/usage-lookalive.md).
 
 #### What's the difference between "archive", "export" and "dump"?
 
