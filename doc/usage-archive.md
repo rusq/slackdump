@@ -188,7 +188,7 @@ Key tables: `CHANNEL`, `MESSAGE`, `S_USER`, `FILE`, `SESSION`.
 ## Converting to Other Formats
 
 Once you have a SQLite archive you can convert it to a Slack-compatible export
-ZIP or the legacy chunk format:
+ZIP, dump format, or the chunk format:
 
 ```bash
 # Convert to standard Slack export ZIP (compatible with slack-export-viewer)
@@ -199,6 +199,17 @@ slackdump convert -f dump ./slackdump_20240101_000000/slackdump.sqlite
 ```
 
 See `slackdump help convert` for all format options.
+
+## Migrating from `-legacy` Chunk Archives
+
+The `-legacy` flag (chunk file storage) for `archive`, `dump` and `export` is
+deprecated and will be removed in v4.7.0.  Slackdump logs a warning when it is
+used.  For `dump` and `export`, just drop the flag: their output is the same.
+To convert an existing chunk archive to the SQLite format:
+
+```bash
+slackdump convert -f database -o ./slackdump_migrated ./old_chunk_archive
+```
 
 ## Viewing the Archive
 

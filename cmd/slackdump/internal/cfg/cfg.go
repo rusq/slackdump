@@ -290,7 +290,7 @@ func SetBaseFlags(fs *flag.FlagSet, mask FlagMask) {
 		fs.BoolVar(&IncludeCustomLabels, "custom-labels", false, "request user's custom fields labels, may result in requests being throttled hard")
 	}
 	if mask&OmitChunkFileMode == 0 {
-		fs.BoolVar(&UseChunkFiles, "legacy", false, "use chunk files for data storage instead of sqlite database (incompatible with resuming)")
+		fs.BoolVar(&UseChunkFiles, "legacy", false, "DEPRECATED (removed in "+LegacyRemovalVersion+"): use chunk files for data storage instead of sqlite database (incompatible with resuming)")
 	}
 	if mask&OmitYesManFlag == 0 {
 		fs.BoolVar(&YesMan, "y", osenv.Value("YES_MAN", false), "answer yes to all questions")

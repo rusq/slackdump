@@ -69,6 +69,7 @@ func init() {
 
 func runExport(ctx context.Context, cmd *base.Command, args []string) error {
 	start := time.Now()
+	cfg.WarnLegacy(ctx, cfg.Log, "export")
 	if strings.TrimSpace(cfg.Output) == "" {
 		base.SetExitStatus(base.SInvalidParameters)
 		return errors.New("use -base to set the base output location")
