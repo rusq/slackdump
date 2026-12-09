@@ -64,6 +64,7 @@ func init() {
 var errNoOutput = errors.New("output directory is required")
 
 func RunArchive(ctx context.Context, cmd *base.Command, args []string) error {
+	cfg.WarnLegacy(ctx, cfg.Log, "archive")
 	if cfg.UseChunkFiles {
 		return runChunkArchive(ctx, cmd, args)
 	} else {
