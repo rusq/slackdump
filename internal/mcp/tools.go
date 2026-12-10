@@ -61,10 +61,10 @@ directory, Slackdump dump directory or ZIP, Slack export directory or ZIP.`),
 			mcplib.Description("Filesystem path to the Slackdump archive file or directory to open."),
 			mcplib.Required(),
 		),
-		// Replaces the active archive, but loses nothing: the previous one can
-		// be loaded again.
+		// Destructive: opening an older SQLite archive migrates its schema in
+		// place, which can't be undone.
 		mcplib.WithReadOnlyHintAnnotation(false),
-		mcplib.WithDestructiveHintAnnotation(false),
+		mcplib.WithDestructiveHintAnnotation(true),
 		mcplib.WithIdempotentHintAnnotation(true),
 		mcplib.WithOpenWorldHintAnnotation(false),
 	)

@@ -133,7 +133,7 @@ func TestServer_tools(t *testing.T) {
 	srv := New()
 	type hints struct{ readOnly, destructive, idempotent, openWorld bool }
 	want := map[string]hints{
-		"load_source":        {readOnly: false, destructive: false, idempotent: true, openWorld: false},
+		"load_source":        {readOnly: false, destructive: true, idempotent: true, openWorld: false},
 		"list_channels":      {readOnly: true, destructive: false, idempotent: true, openWorld: false},
 		"get_channel":        {readOnly: true, destructive: false, idempotent: true, openWorld: false},
 		"list_users":         {readOnly: true, destructive: false, idempotent: true, openWorld: false},
@@ -487,6 +487,38 @@ func TestServer_Close(t *testing.T) {
 		awaitSignal(t, closed)
 		assert.Nil(t, srv.src)
 		requireSourceAccess(t, srv, true)
+	})
+}
+
+func TestServer_Shutdown(t *testing.T) {
+	t.Run("deadline with an active reader leaves the source open", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		srv, src := newTestServer(t, ctrl)
+		require.NoError(t, srv.access.Acquire(t.Context(), 1)) // active reader
+
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer cancel()
+		err := srv.Shutdown(ctx)
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.NotNil(t, srv.src, "source closed under an active reader")
+		assert.False(t, srv.closed)
+
+		// Once the reader is done, closing works and closes the source once.
+		srv.access.Release(1)
+		src.EXPECT().Close().Return(nil).Times(1)
+		require.NoError(t, srv.Close())
+		assert.Nil(t, srv.src)
+		requireSourceAccess(t, srv, true)
+	})
+	t.Run("no active readers closes the source", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		srv, src := newTestServer(t, ctrl)
+		src.EXPECT().Close().Return(nil).Times(1)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		require.NoError(t, srv.Shutdown(ctx))
+		assert.Nil(t, srv.src)
+		assert.True(t, srv.closed)
 	})
 }
 

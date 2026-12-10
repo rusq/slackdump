@@ -41,9 +41,10 @@ const (
 	// defaultVersion is reported to clients if [WithVersion] is not given.
 	defaultVersion = "dev"
 
-	// shutdownTimeout limits how long the HTTP server waits for clients to
-	// disconnect on shutdown.
-	shutdownTimeout = 5 * time.Second
+	// ShutdownTimeout is how long the HTTP server waits for clients to
+	// disconnect on shutdown.  Callers can use it as the deadline for
+	// [Server.Shutdown] as well.
+	ShutdownTimeout = 5 * time.Second
 
 	// Readers acquire one token; replacement and Close acquire all tokens.
 	sourceAccessCapacity int64 = 1 << 62
@@ -223,9 +224,20 @@ func (s *Server) loadSource(ctx context.Context, next source.SourceResumeCloser)
 // It is idempotent and permanently rejects subsequent data and load operations.
 // Callers should stop serving before calling Close. An in-flight load that has
 // not published its source will be rejected and must close its own source.
+//
+// Close waits with no time limit; use [Server.Shutdown] to bound the wait.
 func (s *Server) Close() error {
-	// Shutdown must finish cleanup even if the serving context was canceled.
-	_ = s.access.Acquire(context.Background(), sourceAccessCapacity)
+	return s.Shutdown(context.Background())
+}
+
+// Shutdown is [Server.Close] with a deadline: if ctx is done before active
+// source operations finish, it returns the context error and leaves the
+// source open rather than closing it under an active reader.  Pass a context
+// that is not the (already canceled) serving context.
+func (s *Server) Shutdown(ctx context.Context) error {
+	if err := s.access.Acquire(ctx, sourceAccessCapacity); err != nil {
+		return fmt.Errorf("mcp: close source: %w", err)
+	}
 	defer s.access.Release(sourceAccessCapacity)
 	s.closed = true
 	src := s.src
@@ -276,7 +288,7 @@ func (s *Server) ServeHTTP(ctx context.Context, addr string) error {
 	case <-ctx.Done():
 		s.logger.InfoContext(ctx, "mcp server shutting down")
 		// Don't let a client that won't disconnect block the exit.
-		sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		sctx, cancel := context.WithTimeout(context.Background(), ShutdownTimeout)
 		defer cancel()
 		if err := streamSrv.Shutdown(sctx); err != nil {
 			return fmt.Errorf("mcp http server shutdown error: %w", err)
