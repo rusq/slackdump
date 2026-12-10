@@ -95,7 +95,9 @@ func main() {
 	flag.Usage = base.Usage
 	flag.Parse()
 
-	fmt.Println(cfg.Version)
+	if printVersion(flag.Args()) {
+		fmt.Println(cfg.Version)
+	}
 
 	args := flag.Args()
 	if len(args) < 1 {
@@ -297,6 +299,13 @@ func loadSecrets(files []string) {
 }
 
 type choice string
+
+// printVersion reports whether to print the version banner on startup.  It
+// is skipped for "mcp": the stdio transport uses stdout for the protocol, and
+// anything else printed there breaks clients.
+func printVersion(args []string) bool {
+	return len(args) == 0 || args[0] != mcp.CmdMCP.Name()
+}
 
 const (
 	choiceHelp   choice = "Print help and exit"

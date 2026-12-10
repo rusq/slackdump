@@ -278,3 +278,22 @@ func Test_main(t *testing.T) {
 		})
 	}
 }
+
+func Test_printVersion(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"no command", nil, true},
+		{"regular command", []string{"archive", "-o", "x"}, true},
+		{"help", []string{"help", "mcp"}, true},
+		{"mcp", []string{"mcp"}, false},
+		{"mcp with archive", []string{"mcp", "-transport", "http", "archive.db"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, printVersion(tt.args))
+		})
+	}
+}
