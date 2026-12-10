@@ -118,6 +118,80 @@ func TestAddTool(t *testing.T) {
 	})
 }
 
+func TestWithVersion(t *testing.T) {
+	t.Run("default", func(t *testing.T) {
+		assert.Equal(t, defaultVersion, New().version)
+	})
+	t.Run("set", func(t *testing.T) {
+		srv := New(WithVersion("v4.6.1"))
+		assert.Equal(t, "v4.6.1", srv.version)
+		msg := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`)
+		resp, ok := srv.mcp.HandleMessage(t.Context(), msg).(mcplib.JSONRPCResponse)
+		require.True(t, ok)
+		res, ok := resp.Result.(mcplib.InitializeResult)
+		require.Truef(t, ok, "got %T", resp.Result)
+		assert.Equal(t, "v4.6.1", res.ServerInfo.Version)
+	})
+	t.Run("empty is ignored", func(t *testing.T) {
+		assert.Equal(t, defaultVersion, New(WithVersion("")).version)
+	})
+}
+
+func TestServer_tools(t *testing.T) {
+	srv := New()
+	type hints struct{ readOnly, destructive, idempotent, openWorld bool }
+	want := map[string]hints{
+		"load_source":        {readOnly: false, destructive: true, idempotent: true, openWorld: false},
+		"list_channels":      {readOnly: true, destructive: false, idempotent: true, openWorld: false},
+		"get_channel":        {readOnly: true, destructive: false, idempotent: true, openWorld: false},
+		"list_users":         {readOnly: true, destructive: false, idempotent: true, openWorld: false},
+		"get_messages":       {readOnly: true, destructive: false, idempotent: true, openWorld: false},
+		"get_thread":         {readOnly: true, destructive: false, idempotent: true, openWorld: false},
+		"get_workspace_info": {readOnly: true, destructive: false, idempotent: true, openWorld: false},
+	}
+	tools := srv.tools()
+	require.Len(t, tools, len(want))
+	for _, tool := range tools {
+		t.Run(tool.Tool.Name, func(t *testing.T) {
+			w, ok := want[tool.Tool.Name]
+			require.True(t, ok, "unexpected tool")
+			a := tool.Tool.Annotations
+			for name, got := range map[string]*bool{
+				"readOnly":    a.ReadOnlyHint,
+				"destructive": a.DestructiveHint,
+				"idempotent":  a.IdempotentHint,
+				"openWorld":   a.OpenWorldHint,
+			} {
+				require.NotNil(t, got, name)
+			}
+			assert.Equal(t, w, hints{*a.ReadOnlyHint, *a.DestructiveHint, *a.IdempotentHint, *a.OpenWorldHint})
+		})
+	}
+}
+
+func Test_isLoopbackAddr(t *testing.T) {
+	tests := []struct {
+		addr string
+		want bool
+	}{
+		{"127.0.0.1:8483", true},
+		{"127.1.2.3:8483", true},
+		{"[::1]:8483", true},
+		{"localhost:8483", true},
+		{":8483", false},
+		{"0.0.0.0:8483", false},
+		{"[::]:8483", false},
+		{"192.168.1.5:8483", false},
+		{"example.com:8483", false},
+		{"no-port", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.addr, func(t *testing.T) {
+			assert.Equal(t, tt.want, isLoopbackAddr(tt.addr))
+		})
+	}
+}
+
 func Test_instructions(t *testing.T) {
 	got := instructions()
 	for _, tool := range []string{"load_source", "list_channels", "get_channel", "list_users", "get_messages", "get_thread", "get_workspace_info", "command_help"} {
@@ -421,6 +495,38 @@ func TestServer_Close(t *testing.T) {
 		awaitSignal(t, closed)
 		assert.Nil(t, srv.src)
 		requireSourceAccess(t, srv, true)
+	})
+}
+
+func TestServer_Shutdown(t *testing.T) {
+	t.Run("deadline with an active reader leaves the source open", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		srv, src := newTestServer(t, ctrl)
+		require.NoError(t, srv.access.Acquire(t.Context(), 1)) // active reader
+
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer cancel()
+		err := srv.Shutdown(ctx)
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.NotNil(t, srv.src, "source closed under an active reader")
+		assert.False(t, srv.closed)
+
+		// Once the reader is done, closing works and closes the source once.
+		srv.access.Release(1)
+		src.EXPECT().Close().Return(nil).Times(1)
+		require.NoError(t, srv.Close())
+		assert.Nil(t, srv.src)
+		requireSourceAccess(t, srv, true)
+	})
+	t.Run("no active readers closes the source", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		srv, src := newTestServer(t, ctrl)
+		src.EXPECT().Close().Return(nil).Times(1)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		require.NoError(t, srv.Shutdown(ctx))
+		assert.Nil(t, srv.src)
+		assert.True(t, srv.closed)
 	})
 }
 

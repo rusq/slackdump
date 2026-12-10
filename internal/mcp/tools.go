@@ -24,9 +24,20 @@ import (
 
 	mcplib "github.com/mark3labs/mcp-go/mcp"
 	mcpsrv "github.com/mark3labs/mcp-go/server"
+	"github.com/rusq/slack"
 
 	"github.com/rusq/slackdump/v4/source"
 )
+
+// readOnlyLocal marks a tool that only reads the local archive: it changes
+// nothing and calls no outside service.  NewTool defaults to destructive and
+// open-world, so all of these must be set.
+var readOnlyLocal = mcplib.WithToolAnnotation(mcplib.ToolAnnotation{
+	ReadOnlyHint:    mcplib.ToBoolPtr(true),
+	DestructiveHint: mcplib.ToBoolPtr(false),
+	IdempotentHint:  mcplib.ToBoolPtr(true),
+	OpenWorldHint:   mcplib.ToBoolPtr(false),
+})
 
 // errNoSource is returned by tool handlers when no source has been loaded yet.
 var errNoSource = errors.New("no archive is loaded; call load_source first")
@@ -40,8 +51,9 @@ func (s *Server) toolLoadSource() mcpsrv.ServerTool {
 This tool opens the archive at the given path, waits for active reads to finish,
 then closes the previous archive (if any) and replaces it. If opening fails or
 waiting is canceled, the previous archive remains active. After
-a successful call all data tools (list_channels, list_users, get_messages,
-get_thread, get_workspace_info) operate on the newly opened archive.
+a successful call all data tools (list_channels, get_channel, list_users,
+get_messages, get_thread, get_workspace_info) operate on the newly opened
+archive.
 
 Accepted archive formats: SQLite database (.db/.sqlite), Slackdump chunk
 directory, Slackdump dump directory or ZIP, Slack export directory or ZIP.`),
@@ -49,6 +61,12 @@ directory, Slackdump dump directory or ZIP, Slack export directory or ZIP.`),
 			mcplib.Description("Filesystem path to the Slackdump archive file or directory to open."),
 			mcplib.Required(),
 		),
+		// Destructive: opening an older SQLite archive migrates its schema in
+		// place, which can't be undone.
+		mcplib.WithReadOnlyHintAnnotation(false),
+		mcplib.WithDestructiveHintAnnotation(true),
+		mcplib.WithIdempotentHintAnnotation(true),
+		mcplib.WithOpenWorldHintAnnotation(false),
 	)
 	return mcpsrv.ServerTool{Tool: tool, Handler: s.handleLoadSource}
 }
@@ -85,7 +103,7 @@ func (s *Server) handleLoadSource(ctx context.Context, req mcplib.CallToolReques
 func (s *Server) toolListChannels() mcpsrv.ServerTool {
 	tool := mcplib.NewTool("list_channels",
 		mcplib.WithDescription("List all channels (conversations) present in the Slackdump archive. Returns channel IDs, names, types, and member counts."),
-		mcplib.WithReadOnlyHintAnnotation(true),
+		readOnlyLocal,
 	)
 	return mcpsrv.ServerTool{Tool: tool, Handler: s.handleListChannels}
 }
@@ -147,7 +165,7 @@ func (s *Server) toolGetChannel() mcpsrv.ServerTool {
 			mcplib.Description("The Slack channel ID (e.g. C01234ABCD)"),
 			mcplib.Required(),
 		),
-		mcplib.WithReadOnlyHintAnnotation(true),
+		readOnlyLocal,
 	)
 	return mcpsrv.ServerTool{Tool: tool, Handler: s.handleGetChannel}
 }
@@ -183,7 +201,7 @@ func (s *Server) handleGetChannel(ctx context.Context, req mcplib.CallToolReques
 func (s *Server) toolListUsers() mcpsrv.ServerTool {
 	tool := mcplib.NewTool("list_users",
 		mcplib.WithDescription("List all users/members in the Slackdump archive. Returns user IDs, display names, real names, and email addresses."),
-		mcplib.WithReadOnlyHintAnnotation(true),
+		readOnlyLocal,
 	)
 	return mcpsrv.ServerTool{Tool: tool, Handler: s.handleListUsers}
 }
@@ -251,7 +269,7 @@ Thread reply counts are included but thread bodies are not; use get_thread for t
 		mcplib.WithString("after_ts",
 			mcplib.Description("Return only messages with a timestamp strictly after this value (Slack ts format, e.g. \"1609459200.000001\"). Use for pagination."),
 		),
-		mcplib.WithReadOnlyHintAnnotation(true),
+		readOnlyLocal,
 	)
 	return mcpsrv.ServerTool{Tool: tool, Handler: s.handleGetMessages}
 }
@@ -295,7 +313,7 @@ func (s *Server) handleGetMessages(ctx context.Context, req mcplib.CallToolReque
 			return resultErr(fmt.Errorf("get_messages: %w", err)), nil
 		}
 
-		var msgs []messageSummary
+		msgs := make([]messageSummary, 0) // [] rather than null when empty
 		for msg, err := range iter {
 			if err := ctx.Err(); err != nil {
 				return resultErr(fmt.Errorf("get_messages: iterate: %w", err)), nil
@@ -303,8 +321,9 @@ func (s *Server) handleGetMessages(ctx context.Context, req mcplib.CallToolReque
 			if err != nil {
 				return resultErr(fmt.Errorf("get_messages: iterate: %w", err)), nil
 			}
-			// Skip thread replies (they have a ThreadTimestamp different from Timestamp).
-			if msg.ThreadTimestamp != "" && msg.ThreadTimestamp != msg.Timestamp {
+			// Skip thread replies (they have a ThreadTimestamp different from
+			// Timestamp), but keep the ones also sent to the channel.
+			if isThreadReply(msg) && msg.SubType != slack.MsgSubTypeThreadBroadcast {
 				continue
 			}
 			// Apply after_ts filter.
@@ -332,6 +351,11 @@ func (s *Server) handleGetMessages(ctx context.Context, req mcplib.CallToolReque
 	})
 }
 
+// isThreadReply reports whether msg is a reply in a thread (not its parent).
+func isThreadReply(msg slack.Message) bool {
+	return msg.ThreadTimestamp != "" && msg.ThreadTimestamp != msg.Timestamp
+}
+
 // ─── get_thread ───────────────────────────────────────────────────────────────
 
 func (s *Server) toolGetThread() mcpsrv.ServerTool {
@@ -345,7 +369,7 @@ func (s *Server) toolGetThread() mcpsrv.ServerTool {
 			mcplib.Description("The timestamp of the parent message / thread ID (Slack ts format, e.g. \"1609459200.000001\")"),
 			mcplib.Required(),
 		),
-		mcplib.WithReadOnlyHintAnnotation(true),
+		readOnlyLocal,
 	)
 	return mcpsrv.ServerTool{Tool: tool, Handler: s.handleGetThread}
 }
@@ -372,7 +396,7 @@ func (s *Server) handleGetThread(ctx context.Context, req mcplib.CallToolRequest
 			return resultErr(fmt.Errorf("get_thread: %w", err)), nil
 		}
 
-		var msgs []messageSummary
+		msgs := make([]messageSummary, 0) // [] rather than null when empty
 		for msg, err := range iter {
 			if err := ctx.Err(); err != nil {
 				return resultErr(fmt.Errorf("get_thread: iterate: %w", err)), nil
@@ -403,7 +427,7 @@ func (s *Server) handleGetThread(ctx context.Context, req mcplib.CallToolRequest
 func (s *Server) toolGetWorkspaceInfo() mcpsrv.ServerTool {
 	tool := mcplib.NewTool("get_workspace_info",
 		mcplib.WithDescription("Return workspace/team information stored in the archive, such as team name, domain, and the authenticated user."),
-		mcplib.WithReadOnlyHintAnnotation(true),
+		readOnlyLocal,
 	)
 	return mcpsrv.ServerTool{Tool: tool, Handler: s.handleGetWorkspaceInfo}
 }

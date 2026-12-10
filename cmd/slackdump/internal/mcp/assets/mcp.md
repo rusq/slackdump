@@ -147,6 +147,11 @@ When using HTTP transport the server listens on `http://HOST:PORT/mcp` (the
 `/mcp` path is fixed).  The default listen address is `127.0.0.1:8483`; override
 it with `-listen HOST:PORT`.
 
+The HTTP server has no authentication, and `load_source` opens any path the
+client sends.  Keep it on a loopback address: with a non-loopback address,
+such as `-listen 0.0.0.0:8483`, anyone who can reach the port can make it open
+files on this machine, and the server prints a warning at startup.
+
 ## Available MCP Tools
 
 - **`load_source`** — Open (or switch to) a Slackdump archive at runtime.
@@ -391,6 +396,7 @@ config and restart OpenCode.
 
 - **`-transport`** _(default: `stdio`)_ — MCP transport: `stdio` or `http`.
 - **`-listen`** _(default: `127.0.0.1:8483`)_ — Listen address when
-  `-transport=http`.
+  `-transport=http`.  The server has no authentication: keep it on a loopback
+  address.
 - **`-new`** — Create a new AI project layout instead of starting the server.
   Supported layouts: `opencode`, `claude-code`, `copilot`, `codex`.

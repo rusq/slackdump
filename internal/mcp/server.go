@@ -24,8 +24,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
+	"time"
 
 	mcplib "github.com/mark3labs/mcp-go/mcp"
 	mcpsrv "github.com/mark3labs/mcp-go/server"
@@ -35,8 +37,14 @@ import (
 )
 
 const (
-	serverName    = "slackdump-mcp"
-	serverVersion = "1.0.0"
+	serverName = "slackdump-mcp"
+	// defaultVersion is reported to clients if [WithVersion] is not given.
+	defaultVersion = "dev"
+
+	// ShutdownTimeout is how long the HTTP server waits for clients to
+	// disconnect on shutdown.  Callers can use it as the deadline for
+	// [Server.Shutdown] as well.
+	ShutdownTimeout = 5 * time.Second
 
 	// Readers acquire one token; replacement and Close acquire all tokens.
 	sourceAccessCapacity int64 = 1 << 62
@@ -63,8 +71,9 @@ var errServerClosed = errors.New("mcp server is closed")
 
 // Server wraps an MCP server and its underlying data source.
 type Server struct {
-	mcp    *mcpsrv.MCPServer
-	logger *slog.Logger
+	mcp     *mcpsrv.MCPServer
+	logger  *slog.Logger
+	version string
 
 	// access protects the entire lifetime of source reads, including iteration.
 	// Weighted acquisition gives writers exclusive access without making waits
@@ -99,6 +108,16 @@ func WithLogger(lg *slog.Logger) Option {
 	}
 }
 
+// WithVersion sets the server version reported to clients.  An empty value
+// is ignored.
+func WithVersion(v string) Option {
+	return func(s *Server) {
+		if v != "" {
+			s.version = v
+		}
+	}
+}
+
 // WithSourceLoader overrides the function used by the load_source tool to open
 // archive files.  The default is [source.Load].  This option is primarily
 // useful for testing.
@@ -118,9 +137,10 @@ func WithSourceLoader(fn SourceLoader) Option {
 // the load_source tool.
 func New(opts ...Option) *Server {
 	s := &Server{
-		logger: slog.Default(),
-		loader: source.Load,
-		access: semaphore.NewWeighted(sourceAccessCapacity),
+		logger:  slog.Default(),
+		version: defaultVersion,
+		loader:  source.Load,
+		access:  semaphore.NewWeighted(sourceAccessCapacity),
 	}
 	for _, o := range opts {
 		o(s)
@@ -128,7 +148,7 @@ func New(opts ...Option) *Server {
 
 	mcpServer := mcpsrv.NewMCPServer(
 		serverName,
-		serverVersion,
+		s.version,
 		mcpsrv.WithInstructions(instructions()),
 		// A panic in a tool handler must not take down the server.
 		mcpsrv.WithRecovery(),
@@ -206,9 +226,20 @@ func (s *Server) loadSource(ctx context.Context, next source.SourceResumeCloser)
 // It is idempotent and permanently rejects subsequent data and load operations.
 // Callers should stop serving before calling Close. An in-flight load that has
 // not published its source will be rejected and must close its own source.
+//
+// Close waits with no time limit; use [Server.Shutdown] to bound the wait.
 func (s *Server) Close() error {
-	// Shutdown must finish cleanup even if the serving context was canceled.
-	_ = s.access.Acquire(context.Background(), sourceAccessCapacity)
+	return s.Shutdown(context.Background())
+}
+
+// Shutdown is [Server.Close] with a deadline: if ctx is done before active
+// source operations finish, it returns the context error and leaves the
+// source open rather than closing it under an active reader.  Pass a context
+// that is not the (already canceled) serving context.
+func (s *Server) Shutdown(ctx context.Context) error {
+	if err := s.access.Acquire(ctx, sourceAccessCapacity); err != nil {
+		return fmt.Errorf("mcp: close source: %w", err)
+	}
 	defer s.access.Release(sourceAccessCapacity)
 	s.closed = true
 	src := s.src
@@ -243,6 +274,9 @@ func (s *Server) ServeHTTP(ctx context.Context, addr string) error {
 	streamSrv := mcpsrv.NewStreamableHTTPServer(s.mcp)
 
 	s.logger.InfoContext(ctx, "mcp server listening on http", "addr", addr, "endpoint", addr+"/mcp")
+	if !isLoopbackAddr(addr) {
+		s.logger.WarnContext(ctx, "mcp: listening on a non-loopback address; the server has no authentication, and any client that can reach it can make it open any path on this machine with load_source", "addr", addr)
+	}
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -255,13 +289,31 @@ func (s *Server) ServeHTTP(ctx context.Context, addr string) error {
 	select {
 	case <-ctx.Done():
 		s.logger.InfoContext(ctx, "mcp server shutting down")
-		if err := streamSrv.Shutdown(context.Background()); err != nil {
+		// Don't let a client that won't disconnect block the exit.
+		sctx, cancel := context.WithTimeout(context.Background(), ShutdownTimeout)
+		defer cancel()
+		if err := streamSrv.Shutdown(sctx); err != nil {
 			return fmt.Errorf("mcp http server shutdown error: %w", err)
 		}
 		return nil
 	case err := <-errCh:
 		return err
 	}
+}
+
+// isLoopbackAddr reports whether the host part of addr (host:port) is a
+// loopback address.  An empty host (all interfaces) and host names other
+// than "localhost" are not considered loopback.
+func isLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // tools returns all MCP tools that this server exposes.

@@ -95,7 +95,7 @@ func runMCPServer(ctx context.Context, cmd *base.Command, args []string) error {
 	lg := cfg.Log
 
 	var mcpOpts []internalmcp.Option
-	mcpOpts = append(mcpOpts, internalmcp.WithLogger(lg))
+	mcpOpts = append(mcpOpts, internalmcp.WithLogger(lg), internalmcp.WithVersion(cfg.Version.Version))
 
 	if len(args) >= 1 {
 		archivePath := args[0]
@@ -114,7 +114,11 @@ func runMCPServer(ctx context.Context, cmd *base.Command, args []string) error {
 
 	srv := internalmcp.New(mcpOpts...)
 	defer func() {
-		if err := srv.Close(); err != nil {
+		// Bound the wait: a request stuck in archive I/O must not block exit.
+		// The serving context is already canceled here, so don't derive from it.
+		sctx, cancel := context.WithTimeout(context.Background(), internalmcp.ShutdownTimeout)
+		defer cancel()
+		if err := srv.Shutdown(sctx); err != nil {
 			lg.WarnContext(ctx, "mcp: error closing source", "err", err)
 		}
 	}()
