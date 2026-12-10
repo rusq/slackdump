@@ -130,6 +130,8 @@ func New(opts ...Option) *Server {
 		serverName,
 		serverVersion,
 		mcpsrv.WithInstructions(instructions()),
+		// A panic in a tool handler must not take down the server.
+		mcpsrv.WithRecovery(),
 	)
 
 	// Register all tools.

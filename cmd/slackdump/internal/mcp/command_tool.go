@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"flag"
 	"fmt"
 	"strings"
 
@@ -86,11 +87,9 @@ func handleCommandHelp(_ context.Context, req mcplib.CallToolRequest) (*mcplib.C
 
 	if cur.PrintFlags || cur.FlagMask != cfg.OmitAll {
 		fmt.Fprintln(&buf, "\nFlags:")
-		if !cur.CustomFlags {
-			cfg.SetBaseFlags(&cur.Flag, cur.FlagMask)
-		}
-		cur.Flag.SetOutput(&buf)
-		cur.Flag.PrintDefaults()
+		fs := helpFlagSet(cur)
+		fs.SetOutput(&buf)
+		fs.PrintDefaults()
 	}
 
 	if len(cur.Commands) > 0 {
@@ -103,4 +102,27 @@ func handleCommandHelp(_ context.Context, req mcplib.CallToolRequest) (*mcplib.C
 	}
 
 	return mcplib.NewToolResultText(buf.String()), nil
+}
+
+// helpFlagSet returns a new flag set with the flags of cmd, for printing
+// help.  The command's own flag set and the global configuration are not
+// modified: the tool can be called any number of times, concurrently, while
+// the server is running.
+func helpFlagSet(cmd *base.Command) *flag.FlagSet {
+	fs := flag.NewFlagSet(cmd.Name(), flag.ContinueOnError)
+	if !cmd.CustomFlags {
+		cfg.BaseFlagsUsage(fs, cmd.FlagMask)
+	}
+	cmd.Flag.VisitAll(func(f *flag.Flag) {
+		// The base flags may already be on cmd.Flag, if cmd is the command
+		// being run (e.g. "mcp").
+		if fs.Lookup(f.Name) != nil {
+			return
+		}
+		fs.Var(f.Value, f.Name, f.Usage)
+		// Var takes the default from the current value, which differs
+		// from the declared default if the flag was set on the command line.
+		fs.Lookup(f.Name).DefValue = f.DefValue
+	})
+	return fs
 }

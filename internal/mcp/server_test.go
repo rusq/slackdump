@@ -70,6 +70,26 @@ func TestNew_noOptions(t *testing.T) {
 	assert.NotNil(t, srv.loader)
 }
 
+func TestNew(t *testing.T) {
+	t.Run("recovers from a panic in a tool handler", func(t *testing.T) {
+		srv := New(WithLogger(nil))
+		srv.AddTool(mcpsrv.ServerTool{
+			Tool: mcplib.NewTool("panicky"),
+			Handler: func(context.Context, mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
+				panic("boom")
+			},
+		})
+		msg := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"panicky","arguments":{}}}`)
+		var resp mcplib.JSONRPCMessage
+		require.NotPanics(t, func() {
+			resp = srv.mcp.HandleMessage(t.Context(), msg)
+		})
+		errResp, ok := resp.(mcplib.JSONRPCError)
+		require.Truef(t, ok, "want JSONRPCError, got %T", resp)
+		assert.Contains(t, errResp.Error.Message, "panic recovered")
+	})
+}
+
 func TestNew_withLogger_nil(t *testing.T) {
 	// A nil logger must not panic and must fall back to slog.Default().
 	assert.NotPanics(t, func() {
