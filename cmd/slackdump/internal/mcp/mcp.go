@@ -95,7 +95,7 @@ func runMCPServer(ctx context.Context, cmd *base.Command, args []string) error {
 	lg := cfg.Log
 
 	var mcpOpts []internalmcp.Option
-	mcpOpts = append(mcpOpts, internalmcp.WithLogger(lg))
+	mcpOpts = append(mcpOpts, internalmcp.WithLogger(lg), internalmcp.WithVersion(cfg.Version.Version))
 
 	if len(args) >= 1 {
 		archivePath := args[0]

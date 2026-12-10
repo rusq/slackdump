@@ -30,6 +30,8 @@ slackdump command invocation and want to know what flags are available.`),
 		),
 		mcplib.WithReadOnlyHintAnnotation(true),
 		mcplib.WithIdempotentHintAnnotation(true),
+		mcplib.WithDestructiveHintAnnotation(false),
+		mcplib.WithOpenWorldHintAnnotation(false),
 	)
 	return mcpsrv.ServerTool{Tool: tool, Handler: handleCommandHelp}
 }

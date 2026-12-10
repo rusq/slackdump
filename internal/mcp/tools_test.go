@@ -288,6 +288,7 @@ func TestServer_handleGetMessages(t *testing.T) {
 		setup       func(m *mock_source.MockSourceResumeCloser)
 		wantIsError bool
 		wantText    string
+		notWantText string
 	}{
 		{
 			name:        "missing channel_id returns error result",
@@ -330,6 +331,29 @@ func TestServer_handleGetMessages(t *testing.T) {
 			wantText: "new",
 		},
 		{
+			name: "after_ts past the end returns an empty array",
+			args: map[string]any{"channel_id": "C1", "after_ts": "2000.000001"},
+			setup: func(m *mock_source.MockSourceResumeCloser) {
+				m.EXPECT().AllMessages(gomock.Any(), "C1").Return(seqOf(
+					slack.Message{Msg: slack.Msg{Timestamp: "1000.000001", Text: "old"}},
+				), nil)
+			},
+			wantText: "[]",
+		},
+		{
+			name: "thread replies are skipped, broadcasts are kept",
+			args: map[string]any{"channel_id": "C1"},
+			setup: func(m *mock_source.MockSourceResumeCloser) {
+				m.EXPECT().AllMessages(gomock.Any(), "C1").Return(seqOf(
+					slack.Message{Msg: slack.Msg{Timestamp: "1000.000001", ThreadTimestamp: "1000.000001", Text: "parent", ReplyCount: 2}},
+					slack.Message{Msg: slack.Msg{Timestamp: "1000.000002", ThreadTimestamp: "1000.000001", Text: "hidden-reply"}},
+					slack.Message{Msg: slack.Msg{Timestamp: "1000.000003", ThreadTimestamp: "1000.000001", Text: "broadcast-reply", SubType: slack.MsgSubTypeThreadBroadcast}},
+				), nil)
+			},
+			wantText:    "broadcast-reply",
+			notWantText: "hidden-reply",
+		},
+		{
 			name: "ErrNotFound returns informational text",
 			args: map[string]any{"channel_id": "C999"},
 			setup: func(m *mock_source.MockSourceResumeCloser) {
@@ -370,6 +394,9 @@ func TestServer_handleGetMessages(t *testing.T) {
 			assert.Equal(t, tt.wantIsError, isErrorResult(result))
 			if tt.wantText != "" {
 				assert.Contains(t, firstText(t, result), tt.wantText)
+			}
+			if tt.notWantText != "" {
+				assert.NotContains(t, firstText(t, result), tt.notWantText)
 			}
 		})
 	}
@@ -414,6 +441,14 @@ func TestServer_handleGetThread(t *testing.T) {
 				), nil)
 			},
 			wantText: "parent",
+		},
+		{
+			name: "empty thread returns an empty array",
+			args: map[string]any{"channel_id": "C1", "thread_ts": "1000.000001"},
+			setup: func(m *mock_source.MockSourceResumeCloser) {
+				m.EXPECT().AllThreadMessages(gomock.Any(), "C1", "1000.000001").Return(seqOf(), nil)
+			},
+			wantText: "[]",
 		},
 		{
 			name: "ErrNotFound returns informational text",
