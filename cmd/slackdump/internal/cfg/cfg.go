@@ -312,8 +312,56 @@ const (
 		OmitChannelTypesFlag
 )
 
-// SetBaseFlags sets base flags
+// SetBaseFlags registers the base flags selected by mask on fs, bound to the
+// package-level configuration variables.  Registering a flag writes its default
+// into the variable, so it must be called once per flag set, before parsing.
 func SetBaseFlags(fs *flag.FlagSet, mask FlagMask) {
+	setBaseFlags(baseFlagBinder{fs: fs}, mask)
+}
+
+// BaseFlagsUsage registers the base flags selected by mask on fs for display
+// only (for example, PrintDefaults).  The flags are bound to throwaway
+// variables, so the package-level configuration is not modified, and it is
+// safe to call while the program is running.
+func BaseFlagsUsage(fs *flag.FlagSet, mask FlagMask) {
+	setBaseFlags(baseFlagBinder{fs: fs, detached: true}, mask)
+}
+
+// baseFlagBinder registers flags on fs.  If detached is set, flags are bound
+// to new variables instead of the ones passed in, leaving those untouched.
+type baseFlagBinder struct {
+	fs       *flag.FlagSet
+	detached bool
+}
+
+func (b baseFlagBinder) StringVar(p *string, name string, value string, usage string) {
+	if b.detached {
+		p = new(string)
+	}
+	b.fs.StringVar(p, name, value, usage)
+}
+
+func (b baseFlagBinder) BoolVar(p *bool, name string, value bool, usage string) {
+	if b.detached {
+		p = new(bool)
+	}
+	b.fs.BoolVar(p, name, value, usage)
+}
+
+func (b baseFlagBinder) DurationVar(p *time.Duration, name string, value time.Duration, usage string) {
+	if b.detached {
+		p = new(time.Duration)
+	}
+	b.fs.DurationVar(p, name, value, usage)
+}
+
+// Var registers value as is: [flag.FlagSet.Var] only reads it (to record
+// the default), so this is safe in detached mode as well.
+func (b baseFlagBinder) Var(value flag.Value, name string, usage string) {
+	b.fs.Var(value, name, usage)
+}
+
+func setBaseFlags(fs baseFlagBinder, mask FlagMask) {
 	setDevFlags(fs, mask) // no op if not in dev mode.
 	fs.StringVar(&TraceFile, "trace", os.Getenv("TRACE_FILE"), "trace `filename`")
 	fs.StringVar(&LogFile, "log", os.Getenv("LOG_FILE"), "log `file`, if not specified, messages are printed to STDERR")
@@ -347,7 +395,7 @@ func SetBaseFlags(fs *flag.FlagSet, mask FlagMask) {
 	}
 	if mask&OmitCacheDir == 0 {
 		fs.StringVar(&LocalCacheDir, "cache-dir", osenv.Value("CACHE_DIR", CacheDir()), "cache `directory` location\n")
-	} else {
+	} else if !fs.detached {
 		// If the OmitCacheDir is specified, then the CacheDir will end up being
 		// the default value, which is "". Therefore, we need to init the
 		// cache directory.
