@@ -61,16 +61,29 @@ func toolReq(args map[string]any) mcplib.CallToolRequest {
 
 // ─── New / options ────────────────────────────────────────────────────────────
 
-func TestNew_noOptions(t *testing.T) {
-	srv := New()
-	require.NotNil(t, srv)
-	assert.NotNil(t, srv.mcp)
-	assert.Nil(t, srv.src) // no source by default
-	assert.NotNil(t, srv.logger)
-	assert.NotNil(t, srv.loader)
-}
-
 func TestNew(t *testing.T) {
+	t.Run("no options", func(t *testing.T) {
+		srv := New()
+		require.NotNil(t, srv)
+		assert.NotNil(t, srv.mcp)
+		assert.Nil(t, srv.src) // no source by default
+		assert.NotNil(t, srv.logger)
+		assert.NotNil(t, srv.loader)
+	})
+	t.Run("nil logger falls back to the default", func(t *testing.T) {
+		assert.NotPanics(t, func() {
+			srv := New(WithLogger(nil))
+			assert.NotNil(t, srv.logger)
+		})
+	})
+	t.Run("with source", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		srv, _ := newTestServer(t, ctrl)
+		assert.NotNil(t, srv)
+		assert.NotNil(t, srv.mcp)
+		assert.NotNil(t, srv.src)
+		assert.NotNil(t, srv.logger)
+	})
 	t.Run("recovers from a panic in a tool handler", func(t *testing.T) {
 		srv := New(WithLogger(nil))
 		srv.AddTool(mcpsrv.ServerTool{
@@ -87,31 +100,6 @@ func TestNew(t *testing.T) {
 		errResp, ok := resp.(mcplib.JSONRPCError)
 		require.Truef(t, ok, "want JSONRPCError, got %T", resp)
 		assert.Contains(t, errResp.Error.Message, "panic recovered")
-	})
-}
-
-func TestNew_withLogger_nil(t *testing.T) {
-	// A nil logger must not panic and must fall back to slog.Default().
-	assert.NotPanics(t, func() {
-		srv := New(WithLogger(nil))
-		assert.NotNil(t, srv.logger)
-	})
-}
-
-func TestNew_notNil(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	srv, _ := newTestServer(t, ctrl)
-	assert.NotNil(t, srv)
-	assert.NotNil(t, srv.mcp)
-	assert.NotNil(t, srv.src)
-	assert.NotNil(t, srv.logger)
-}
-
-func TestNew_nilLogger(t *testing.T) {
-	// Must not panic when logger option is nil.
-	assert.NotPanics(t, func() {
-		srv := New(WithLogger(nil))
-		assert.NotNil(t, srv.logger)
 	})
 }
 

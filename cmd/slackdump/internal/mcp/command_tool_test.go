@@ -105,6 +105,9 @@ func Test_handleCommandHelp(t *testing.T) {
 		assert.Contains(t, got, `Unknown command "nope"`)
 	})
 	t.Run("repeated call does not panic and gives the same output", func(t *testing.T) {
+		// The default of -o has a timestamp: pin it, or the two calls may
+		// straddle a second boundary.
+		t.Setenv("BASE_LOC", "fixed.zip")
 		plain, _ := setTestCommands(t)
 		first := callHelp(t, "plain")
 		second := callHelp(t, "plain")
