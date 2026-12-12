@@ -658,11 +658,15 @@ func Test_combinedChannels_Channels(t *testing.T) {
 		ch  []slack.Channel
 	}
 	tests := []struct {
-		name    string
-		fields  fields
-		args    args
-		want    []structures.EntityItem
-		wantErr bool
+		name   string
+		fields fields
+		args   args
+		// noReceiver leaves the output channel without a reader, so that
+		// the send can never proceed and the select deterministically
+		// takes the ctx.Done() branch.
+		noReceiver bool
+		want       []structures.EntityItem
+		wantErr    bool
 	}{
 		{
 			name: "no processed channels",
@@ -723,8 +727,9 @@ func Test_combinedChannels_Channels(t *testing.T) {
 					testGroupChanNonMember,
 				},
 			},
-			want:    []structures.EntityItem{},
-			wantErr: true,
+			noReceiver: true,
+			want:       []structures.EntityItem{},
+			wantErr:    true,
 		},
 	}
 	for _, tt := range tests {
@@ -735,7 +740,10 @@ func Test_combinedChannels_Channels(t *testing.T) {
 				processed: tt.fields.processed,
 			}
 
-			collected := collectItems(outputC)
+			collected := func() []structures.EntityItem { return []structures.EntityItem{} }
+			if !tt.noReceiver {
+				collected = collectItems(outputC)
+			}
 			if err := c.Channels(tt.args.ctx, tt.args.ch); (err != nil) != tt.wantErr {
 				t.Errorf("combinedChannels.Channels() error = %v, wantErr %v", err, tt.wantErr)
 			}
