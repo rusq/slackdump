@@ -19,6 +19,7 @@ import (
 	"context"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/rusq/slack"
 	"github.com/stretchr/testify/assert"
@@ -666,7 +667,7 @@ func Test_combinedChannels_Channels(t *testing.T) {
 		// takes the ctx.Done() branch.
 		noReceiver bool
 		want       []structures.EntityItem
-		wantErr    bool
+		wantErr    error
 	}{
 		{
 			name: "no processed channels",
@@ -688,7 +689,7 @@ func Test_combinedChannels_Channels(t *testing.T) {
 				{Id: "D33333333", Include: true},
 				{Id: "G44444444", Include: true},
 			},
-			wantErr: false,
+			wantErr: nil,
 		},
 		{
 			name: "skips processed channels",
@@ -711,7 +712,7 @@ func Test_combinedChannels_Channels(t *testing.T) {
 				{Id: "C22222222", Include: true},
 				{Id: "G44444444", Include: true},
 			},
-			wantErr: false,
+			wantErr: nil,
 		},
 		{
 			name: "cancelled context",
@@ -728,8 +729,7 @@ func Test_combinedChannels_Channels(t *testing.T) {
 				},
 			},
 			noReceiver: true,
-			want:       []structures.EntityItem{},
-			wantErr:    true,
+			wantErr:    context.Canceled,
 		},
 	}
 	for _, tt := range tests {
@@ -740,17 +740,25 @@ func Test_combinedChannels_Channels(t *testing.T) {
 				processed: tt.fields.processed,
 			}
 
-			collected := func() []structures.EntityItem { return []structures.EntityItem{} }
+			var collected func() []structures.EntityItem
 			if !tt.noReceiver {
 				collected = collectItems(outputC)
 			}
-			if err := c.Channels(tt.args.ctx, tt.args.ch); (err != nil) != tt.wantErr {
-				t.Errorf("combinedChannels.Channels() error = %v, wantErr %v", err, tt.wantErr)
+			// Run Channels in a goroutine, so that a regression that
+			// blocks on the send fails the test instead of hanging it.
+			errC := make(chan error, 1)
+			go func() { errC <- c.Channels(tt.args.ctx, tt.args.ch) }()
+			select {
+			case err := <-errC:
+				assert.ErrorIs(t, err, tt.wantErr)
+			case <-time.After(5 * time.Second):
+				t.Fatal("combinedChannels.Channels() did not return")
 			}
 			close(outputC)
 
-			got := collected()
-			assert.Equal(t, tt.want, got)
+			if collected != nil {
+				assert.Equal(t, tt.want, collected())
+			}
 		})
 	}
 }
