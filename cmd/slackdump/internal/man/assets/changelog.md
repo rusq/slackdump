@@ -1,5 +1,14 @@
 # What's New?
 
+## Unreleased
+
+### Bug Fixes
+
+- Archiving no longer logs a "canvas discussions unavailable … missing thread
+  metadata" warning for every Canvas that has never had a comment. Slack sends
+  no thread table for such Canvases, and Slackdump now reads that as "no
+  discussions".
+
 ## v4.6.0
 
 ### New Features

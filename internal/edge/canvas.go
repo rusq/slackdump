@@ -45,8 +45,8 @@ var (
 	ErrCanvasMissingDocumentID = errors.New("canvas quip.lookupThreadIds: missing document ID")
 	errCanvasMissingUserID     = errors.New("canvas controller-init: missing user ID")
 	// ErrCanvasMissingThreadMetadata is returned by canvas comment discovery
-	// when the editor/1 response has no document metadata (path 2.2.6) to
-	// hold the thread metadata table.
+	// when the editor/1 response has no readable document metadata (path
+	// 2.2.6) to hold the thread metadata table.
 	ErrCanvasMissingThreadMetadata = errors.New("canvas editor/1: missing thread metadata table")
 )
 
@@ -332,7 +332,8 @@ func slackTSFromMicroseconds(us uint64) string {
 // decodeCanvasThreadMetadata reads the thread metadata table at path
 // 2.2.6.16 of an editor/1 response. Slack omits field 16 from the document
 // metadata (2.2.6) of a canvas that has never had a comment thread, so that
-// shape yields no threads; a missing 2.2.6 is unexpected and is reported as
+// shape yields no threads. A missing 2.2.6, or one that cannot be read to
+// confirm field 16 is absent, is unexpected and is reported as
 // ErrCanvasMissingThreadMetadata.
 func decodeCanvasThreadMetadata(body []byte) ([]canvasThreadMetadata, error) {
 	document := pbGet(body, 2, 2, 6)
@@ -341,6 +342,9 @@ func decodeCanvasThreadMetadata(body []byte) ([]canvasThreadMetadata, error) {
 	}
 	table := pbGet(document, 16)
 	if table == nil {
+		if err := canvasCheckNoThreadTable(document); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrCanvasMissingThreadMetadata, err)
+		}
 		return []canvasThreadMetadata{}, nil
 	}
 
@@ -366,6 +370,26 @@ func decodeCanvasThreadMetadata(body []byte) ([]canvasThreadMetadata, error) {
 		})
 	}
 	return entries, nil
+}
+
+// canvasCheckNoThreadTable confirms that the document metadata really has no
+// thread table, rather than one that pbGet could not reach: every field must
+// parse, and field 16 must not appear with a non-bytes wire type.
+func canvasCheckNoThreadTable(document []byte) error {
+	for remaining := document; len(remaining) > 0; {
+		number, typ, n := protowire.ConsumeTag(remaining)
+		if n < 0 {
+			return errors.New("malformed document metadata")
+		}
+		if number == 16 {
+			return fmt.Errorf("thread table has wire type %d", typ)
+		}
+		remaining = pbSkip(remaining[n:], typ)
+		if remaining == nil {
+			return errors.New("malformed document metadata")
+		}
+	}
+	return nil
 }
 
 func (cl *Client) canvasEditor1(ctx context.Context, oypID, sessionID, userID string) ([]canvasThreadMetadata, error) {
