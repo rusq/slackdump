@@ -76,14 +76,21 @@ func Test_canvasErrorReason(t *testing.T) {
 		{"wrapped missing document ID", missingDocumentID, "missing document ID"},
 		{"same metadata text", errors.New(missingMetadata.Error()), ""},
 		{"same document ID text", errors.New(missingDocumentID.Error()), ""},
-		{"files.info not visible", newAPIError("files.info", slack.SlackErrorResponse{Err: "not_visible"}), "viewing permission not granted to this Slack user"},
-		{"files.info access denied", newAPIError("files.info", slack.SlackErrorResponse{Err: "access_denied"}), "this Slack user cannot access the canvas file"},
-		{"files.info deleted", newAPIError("files.info", slack.SlackErrorResponse{Err: "file_deleted"}), "Slack reports the canvas was deleted"},
-		{"wrapped files.info value error", fmt.Errorf("canvas file: %w", newAPIError("files.info", fmt.Errorf("Slack: %w", slack.SlackErrorResponse{Err: "not_visible"}))), "viewing permission not granted to this Slack user"},
+		{"files.info not visible", newAPIError("files.info", slack.SlackErrorResponse{Err: "not_visible"}), "not visible to this Slack user"},
+		{"files.info access denied", newAPIError("files.info", slack.SlackErrorResponse{Err: "access_denied"}), "this Slack user has no access"},
+		{"files.info deleted", newAPIError("files.info", slack.SlackErrorResponse{Err: "file_deleted"}), "canvas was deleted"},
+		{"wrapped files.info value error", fmt.Errorf("canvas file: %w", newAPIError("files.info", fmt.Errorf("Slack: %w", slack.SlackErrorResponse{Err: "not_visible"}))), "not visible to this Slack user"},
 		{"unknown API error", newAPIError("canvas.threadRoots", errors.New("unexpected response")), ""},
-		{"not visible in other API", newAPIError("canvas.threadRoots", slack.SlackErrorResponse{Err: "not_visible"}), ""},
-		{"access denied in other API", newAPIError("conversations.replies", slack.SlackErrorResponse{Err: "access_denied"}), ""},
-		{"deleted in other API", newAPIError("canvas.threadRoots", slack.SlackErrorResponse{Err: "file_deleted"}), ""},
+		{"not visible in other API", newAPIError("canvas.threadRoots", slack.SlackErrorResponse{Err: "not_visible"}), "not visible to this Slack user"},
+		{"access denied in other API", newAPIError("conversations.replies", slack.SlackErrorResponse{Err: "access_denied"}), "this Slack user has no access"},
+		{"deleted in other API", newAPIError("canvas.threadRoots", slack.SlackErrorResponse{Err: "file_deleted"}), "canvas was deleted"},
+		{"edge not visible", newAPIError("canvas.threadRoots", &edge.APIError{Err: "not_visible", Endpoint: "quip.lookupThreadIds"}), "not visible to this Slack user"},
+		{"edge access denied", newAPIError("canvas.threadRoots", &edge.APIError{Err: "access_denied"}), "this Slack user has no access"},
+		{"edge deleted", newAPIError("canvas.threadRoots", &edge.APIError{Err: "file_deleted"}), "canvas was deleted"},
+		{"wrapped edge retry failure", newAPIError("canvas.threadRoots", &network.ErrRetryFailed{Err: fmt.Errorf("lookup: %w", &edge.APIError{Err: "not_visible"})}), "not visible to this Slack user"},
+		{"bare edge not visible", &edge.APIError{Err: "not_visible"}, ""},
+		{"edge not visible text", newAPIError("canvas.threadRoots", errors.New("not_visible")), ""},
+		{"edge unknown code", newAPIError("canvas.threadRoots", &edge.APIError{Err: "unexpected_error"}), ""},
 		{"bare not visible", slack.SlackErrorResponse{Err: "not_visible"}, ""},
 		{"bare access denied", slack.SlackErrorResponse{Err: "access_denied"}, ""},
 		{"files.info not visible text", newAPIError("files.info", errors.New("not_visible")), ""},
@@ -109,8 +116,8 @@ func Test_logCanvasAPIError(t *testing.T) {
 		wantReason string
 		wantErr    bool
 	}{
-		{"known reason at info", slog.LevelInfo, known, "viewing permission not granted to this Slack user", false},
-		{"known reason at debug", slog.LevelDebug, known, "viewing permission not granted to this Slack user", true},
+		{"known reason at info", slog.LevelInfo, known, "not visible to this Slack user", false},
+		{"known reason at debug", slog.LevelDebug, known, "not visible to this Slack user", true},
 		{"unknown reason at info", slog.LevelInfo, unknown, "", true},
 		{"unknown reason at debug", slog.LevelDebug, unknown, "", true},
 	} {
@@ -353,6 +360,28 @@ func TestStream_channelWorker_canvasBypassesOrdinaryThreadBacklog(t *testing.T) 
 	assert.NoError(t, (<-results).Err)
 }
 
+func Test_hasSlackErrorCode(t *testing.T) {
+	var nilEdge *edge.APIError
+	for _, tc := range []struct {
+		name  string
+		err   error
+		codes []string
+		want  bool
+	}{
+		{"nil error", nil, []string{"invalid_auth"}, false},
+		{"no codes", slack.SlackErrorResponse{Err: "invalid_auth"}, nil, false},
+		{"slack value", slack.SlackErrorResponse{Err: "invalid_auth"}, []string{"invalid_auth"}, true},
+		{"edge pointer", &edge.APIError{Err: "invalid_auth"}, []string{"invalid_auth"}, true},
+		{"second code matches", &edge.APIError{Err: "token_revoked"}, []string{"invalid_auth", "token_revoked"}, true},
+		{"wrapped in retry failure", newAPIError("canvas.threadRoots", &network.ErrRetryFailed{Err: fmt.Errorf("x: %w", &edge.APIError{Err: "not_visible"})}), []string{"not_visible"}, true},
+		{"different code", slack.SlackErrorResponse{Err: "not_visible"}, []string{"invalid_auth"}, false},
+		{"text only", errors.New("invalid_auth"), []string{"invalid_auth"}, false},
+		{"typed nil edge error", fmt.Errorf("x: %w", nilEdge), []string{"", "invalid_auth"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, hasSlackErrorCode(tc.err, tc.codes...)) })
+	}
+}
+
 func Test_canvasErrorIsFatal(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -361,7 +390,19 @@ func Test_canvasErrorIsFatal(t *testing.T) {
 	}{
 		{"invalid auth value", newAPIError("files.info", slack.SlackErrorResponse{Err: "invalid_auth"}), true},
 		{"invalid auth wrapped value and retry failure", newAPIError("conversations.replies", &network.ErrRetryFailed{Err: fmt.Errorf("wrapped: %w", slack.SlackErrorResponse{Err: "invalid_auth"})}), true},
+		{"edge invalid auth", newAPIError("canvas.threadRoots", &edge.APIError{Err: "invalid_auth", Endpoint: "quip.lookupThreadIds"}), true},
+		{"edge invalid auth retry failure", newAPIError("canvas.threadRoots", &network.ErrRetryFailed{Err: &edge.APIError{Err: "invalid_auth"}}), true},
+		{"not authed value", newAPIError("files.info", slack.SlackErrorResponse{Err: "not_authed"}), true},
+		{"not authed edge", newAPIError("canvas.threadRoots", &edge.APIError{Err: "not_authed"}), true},
+		{"token revoked value", newAPIError("files.info", slack.SlackErrorResponse{Err: "token_revoked"}), true},
+		{"token revoked edge", newAPIError("canvas.threadRoots", &edge.APIError{Err: "token_revoked"}), true},
+		{"token expired value", newAPIError("conversations.replies", slack.SlackErrorResponse{Err: "token_expired"}), true},
+		{"token expired edge", newAPIError("canvas.threadRoots", &edge.APIError{Err: "token_expired"}), true},
+		{"account inactive value", newAPIError("files.info", slack.SlackErrorResponse{Err: "account_inactive"}), true},
+		{"account inactive edge", newAPIError("canvas.threadRoots", &edge.APIError{Err: "account_inactive"}), true},
+		{"invalid auth text only", newAPIError("canvas.threadRoots", errors.New("invalid_auth")), false},
 		{"not visible", newAPIError("files.info", slack.SlackErrorResponse{Err: "not_visible"}), false},
+		{"edge not visible", newAPIError("canvas.threadRoots", &edge.APIError{Err: "not_visible"}), false},
 		{"access denied", newAPIError("files.info", slack.SlackErrorResponse{Err: "access_denied"}), false},
 		{"missing metadata", newAPIError("files.info", errors.New("canvas file not found")), false},
 	} {
@@ -602,6 +643,44 @@ func TestStream_canvasDiscussions(t *testing.T) {
 		cs := New(&canvasSlack{Slack: ms, supported: true, err: context.Canceled}, network.NoLimits)
 		err := cs.canvasDiscussions(ctx, mc, cm, make(chan canvasThreadRequest), make(chan canvasThreadResult), make(chan Result), channelRequest{}, owner, "FCANVAS")
 		require.ErrorIs(t, err, context.Canceled)
+	})
+
+	t.Run("edge thread roots error", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			code       string
+			wantResult bool
+		}{
+			{"invalid auth is fatal and published", "invalid_auth", true},
+			{"not visible is skipped", "not_visible", false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					ctrl := gomock.NewController(t)
+					canvasClient := &canvasSlack{
+						Slack:     mock_client.NewMockSlack(ctrl),
+						supported: true,
+						err:       fmt.Errorf("canvas quip.lookupThreadIds: %w", &edge.APIError{Err: tc.code, Endpoint: "quip.lookupThreadIds"}),
+					}
+					cs := New(canvasClient, network.NoLimits)
+					results := make(chan Result, 1)
+
+					err := cs.canvasDiscussions(context.Background(), mock_processor.NewMockConversations(ctrl), mock_processor.NewMockCanvasMessenger(ctrl), make(chan canvasThreadRequest), make(chan canvasThreadResult), results, channelRequest{}, owner, "FCANVAS")
+
+					require.Error(t, err)
+					assert.Equal(t, tc.wantResult, canvasErrorIsFatal(err))
+					if !tc.wantResult {
+						assert.Empty(t, results)
+						return
+					}
+					require.Len(t, results, 1)
+					result := <-results
+					assert.Equal(t, RTCanvasThread, result.Type)
+					assert.Equal(t, "CCANVAS", result.ChannelID)
+					assert.True(t, hasSlackErrorCode(result.Err, "invalid_auth"))
+				})
+			})
+		}
 	})
 
 	t.Run("processor failure publishes result", func(t *testing.T) {

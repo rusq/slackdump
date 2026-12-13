@@ -442,8 +442,25 @@ func procCanvasThreadMsg(ctx context.Context, proc processor.Conversations, cm p
 	return nil
 }
 
+// hasSlackErrorCode reports whether the error chain carries one of the Slack
+// error codes, whether it came from the slack library
+// ([slack.SlackErrorResponse]) or from the edge client ([*edge.APIError]).
+// Error text alone is never matched.
+func hasSlackErrorCode(err error, codes ...string) bool {
+	edgeErr, isEdge := errors.AsType[*edge.APIError](err)
+	for _, code := range codes {
+		if structures.IsSlackResponseError(err, code) || (isEdge && edgeErr != nil && edgeErr.Err == code) {
+			return true
+		}
+	}
+	return false
+}
+
+// canvasErrorIsFatal reports whether a canvas error must stop the run instead
+// of being logged and skipped: credential errors, cancellation, and errors
+// that did not come from a Slack API call.
 func canvasErrorIsFatal(err error) bool {
-	if value, ok := errors.AsType[slack.SlackErrorResponse](err); ok && value.Err == "invalid_auth" {
+	if hasSlackErrorCode(err, "invalid_auth", "not_authed", "token_revoked", "token_expired", "account_inactive") {
 		return true
 	}
 	return errors.Is(err, context.Canceled) ||
@@ -460,24 +477,18 @@ func canvasErrorReason(err error) string {
 	case errors.Is(err, edge.ErrCanvasMissingDocumentID):
 		return "missing document ID"
 	}
-	apiErr, ok := errors.AsType[*apiError](err)
-	if !ok || apiErr.op != "files.info" {
+	if !isAPIError(err) {
 		return ""
 	}
-	slackErr, ok := errors.AsType[slack.SlackErrorResponse](apiErr.err)
-	if !ok {
-		return ""
-	}
-	// files.info error codes:
-	// https://docs.slack.dev/reference/methods/files.info/#errors
-	switch slackErr.Err {
-	case "not_visible":
-		// Reported when this user has not been granted viewing permission.
-		return "viewing permission not granted to this Slack user"
-	case "access_denied":
-		return "this Slack user cannot access the canvas file"
-	case "file_deleted":
-		return "Slack reports the canvas was deleted"
+	// Classified by code, whichever call (files.info, canvas.threadRoots,
+	// conversations.replies) returned it.
+	switch {
+	case hasSlackErrorCode(err, "not_visible"):
+		return "not visible to this Slack user"
+	case hasSlackErrorCode(err, "access_denied"):
+		return "this Slack user has no access"
+	case hasSlackErrorCode(err, "file_deleted"):
+		return "canvas was deleted"
 	}
 	return ""
 }

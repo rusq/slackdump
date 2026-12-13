@@ -163,6 +163,7 @@ func WithRetry(ctx context.Context, lim *rate.Limiter, maxAttempts int, fn func(
 		case slices.Contains(retryableSlackCodes, slackCode):
 			delay := wait(attempt)
 			slog.WarnContext(ctx, "got retryable Slack API error, sleeping", "error", cbErr, "delay", delay.String())
+			tracelogf(ctx, "info", "got retryable Slack API error, sleeping %s (%s)", delay, cbErr)
 			if err := SleepCtx(ctx, delay); err != nil {
 				return err
 			}
