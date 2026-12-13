@@ -45,7 +45,8 @@ var (
 	ErrCanvasMissingDocumentID = errors.New("canvas quip.lookupThreadIds: missing document ID")
 	errCanvasMissingUserID     = errors.New("canvas controller-init: missing user ID")
 	// ErrCanvasMissingThreadMetadata is returned by canvas comment discovery
-	// when the editor/1 response has no thread metadata table.
+	// when the editor/1 response has no document metadata (path 2.2.6) to
+	// hold the thread metadata table.
 	ErrCanvasMissingThreadMetadata = errors.New("canvas editor/1: missing thread metadata table")
 )
 
@@ -328,10 +329,19 @@ func slackTSFromMicroseconds(us uint64) string {
 	return fmt.Sprintf("%d.%06d", us/1_000_000, us%1_000_000)
 }
 
+// decodeCanvasThreadMetadata reads the thread metadata table at path
+// 2.2.6.16 of an editor/1 response. Slack omits field 16 from the document
+// metadata (2.2.6) of a canvas that has never had a comment thread, so that
+// shape yields no threads; a missing 2.2.6 is unexpected and is reported as
+// ErrCanvasMissingThreadMetadata.
 func decodeCanvasThreadMetadata(body []byte) ([]canvasThreadMetadata, error) {
-	table := pbGet(body, 2, 2, 6, 16)
-	if table == nil {
+	document := pbGet(body, 2, 2, 6)
+	if document == nil {
 		return nil, ErrCanvasMissingThreadMetadata
+	}
+	table := pbGet(document, 16)
+	if table == nil {
+		return []canvasThreadMetadata{}, nil
 	}
 
 	rawEntries := pbGetAll(table, 1)
