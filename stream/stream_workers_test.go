@@ -360,6 +360,28 @@ func TestStream_channelWorker_canvasBypassesOrdinaryThreadBacklog(t *testing.T) 
 	assert.NoError(t, (<-results).Err)
 }
 
+func Test_hasSlackErrorCode(t *testing.T) {
+	var nilEdge *edge.APIError
+	for _, tc := range []struct {
+		name  string
+		err   error
+		codes []string
+		want  bool
+	}{
+		{"nil error", nil, []string{"invalid_auth"}, false},
+		{"no codes", slack.SlackErrorResponse{Err: "invalid_auth"}, nil, false},
+		{"slack value", slack.SlackErrorResponse{Err: "invalid_auth"}, []string{"invalid_auth"}, true},
+		{"edge pointer", &edge.APIError{Err: "invalid_auth"}, []string{"invalid_auth"}, true},
+		{"second code matches", &edge.APIError{Err: "token_revoked"}, []string{"invalid_auth", "token_revoked"}, true},
+		{"wrapped in retry failure", newAPIError("canvas.threadRoots", &network.ErrRetryFailed{Err: fmt.Errorf("x: %w", &edge.APIError{Err: "not_visible"})}), []string{"not_visible"}, true},
+		{"different code", slack.SlackErrorResponse{Err: "not_visible"}, []string{"invalid_auth"}, false},
+		{"text only", errors.New("invalid_auth"), []string{"invalid_auth"}, false},
+		{"typed nil edge error", fmt.Errorf("x: %w", nilEdge), []string{""}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, hasSlackErrorCode(tc.err, tc.codes...)) })
+	}
+}
+
 func Test_canvasErrorIsFatal(t *testing.T) {
 	for _, tc := range []struct {
 		name string
