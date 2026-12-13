@@ -236,6 +236,7 @@ func TestSession_GetChannelMembers(t *testing.T) {
 			func(mc *mock_client.MockSlack) {
 				mc.EXPECT().GetUsersInConversationContext(gomock.Any(), &slack.GetUsersInConversationParameters{
 					ChannelID: "chanID",
+					Limit:     stream.MembersPageSize,
 				}).Return([]string{"user1", "user2"}, "", nil)
 			},
 			[]string{"user1", "user2"},
@@ -251,10 +252,12 @@ func TestSession_GetChannelMembers(t *testing.T) {
 			func(mc *mock_client.MockSlack) {
 				first := mc.EXPECT().GetUsersInConversationContext(gomock.Any(), &slack.GetUsersInConversationParameters{
 					ChannelID: "chanID",
+					Limit:     stream.MembersPageSize,
 				}).Return([]string{"user1", "user2"}, "cursor", nil).Times(1)
 				_ = mc.EXPECT().GetUsersInConversationContext(gomock.Any(), &slack.GetUsersInConversationParameters{
 					ChannelID: "chanID",
 					Cursor:    "cursor",
+					Limit:     stream.MembersPageSize,
 				}).Return([]string{"user3"}, "", nil).After(first).Times(1)
 			},
 			[]string{"user1", "user2", "user3"},
@@ -270,6 +273,7 @@ func TestSession_GetChannelMembers(t *testing.T) {
 			func(mc *mock_client.MockSlack) {
 				mc.EXPECT().GetUsersInConversationContext(gomock.Any(), &slack.GetUsersInConversationParameters{
 					ChannelID: "chanID",
+					Limit:     stream.MembersPageSize,
 				}).Return([]string{}, "", errors.New("error fornicating corrugations"))
 			},
 			nil,

@@ -782,12 +782,14 @@ func TestStream_procChannelUsers(t *testing.T) {
 			GetUsersInConversationContext(gomock.Any(), gomock.Any()).
 			DoAndReturn(func(_ context.Context, params *slack.GetUsersInConversationParameters) ([]string, string, error) {
 				assert.Empty(t, params.Cursor)
+				assert.Equal(t, MembersPageSize, params.Limit)
 				return []string{"U2", "U1"}, "next", nil
 			}),
 		cl.EXPECT().
 			GetUsersInConversationContext(gomock.Any(), gomock.Any()).
 			DoAndReturn(func(_ context.Context, params *slack.GetUsersInConversationParameters) ([]string, string, error) {
 				assert.Equal(t, "next", params.Cursor)
+				assert.Equal(t, MembersPageSize, params.Limit)
 				return []string{"U3", "U2"}, "", nil
 			}),
 	)

@@ -8,6 +8,10 @@
   metadata" warning for every Canvas that has never had a comment. Slack sends
   no thread table for such Canvases, and Slackdump now reads that as "no
   discussions".
+- Channel members are now fetched 1000 per request instead of Slack's
+  default 100, so large channels need about 10 times fewer
+  `conversations.members` calls (#784). Enterprise workspaces fetch members
+  differently and are not affected.
 
 ## v4.6.0
 
