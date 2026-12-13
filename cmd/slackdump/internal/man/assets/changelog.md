@@ -10,7 +10,8 @@
   discussions".
 - Channel members are now fetched 1000 per request instead of Slack's
   default 100, so large channels need about 10 times fewer
-  `conversations.members` calls (#784).
+  `conversations.members` calls (#784). Enterprise workspaces fetch members
+  differently and are not affected.
 
 ## v4.6.0
 
