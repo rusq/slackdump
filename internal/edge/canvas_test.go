@@ -22,6 +22,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -96,6 +98,24 @@ func buildEditor1Response(entries ...canvasThreadMetadataFixture) []byte {
 	return protowire.AppendBytes(body, inner)
 }
 
+// wrapEditor1Document wraps raw document metadata into an editor/1 response
+// at path 2.2.6.
+func wrapEditor1Document(document []byte) []byte {
+	field6 := protowire.AppendBytes(protowire.AppendTag(nil, 6, protowire.BytesType), document)
+	inner := protowire.AppendBytes(protowire.AppendTag(nil, 2, protowire.BytesType), field6)
+	return protowire.AppendBytes(protowire.AppendTag(nil, 2, protowire.BytesType), inner)
+}
+
+// readEditor1Fixture reads a sanitised editor/1 response captured from Slack.
+// Only the path 2.2.6 is kept: sibling fields are zeroed or emptied, and
+// thread IDs and timestamps are fake.
+func readEditor1Fixture(t *testing.T, name string) []byte {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join("testdata", name))
+	require.NoError(t, err)
+	return body
+}
+
 type canvasThreadMetadataFixture struct {
 	threadID   string
 	replyCount uint64
@@ -135,9 +155,66 @@ func Test_decodeCanvasThreadMetadata(t *testing.T) {
 		assert.Empty(t, got)
 	})
 
-	t.Run("missing table", func(t *testing.T) {
+	t.Run("empty body", func(t *testing.T) {
 		_, err := decodeCanvasThreadMetadata(nil)
 		require.ErrorIs(t, err, ErrCanvasMissingThreadMetadata)
+	})
+
+	t.Run("missing document metadata", func(t *testing.T) {
+		// Path 2.2 is present, but 2.2.6 that should hold the table is not.
+		var inner []byte
+		inner = protowire.AppendTag(inner, 1, protowire.VarintType)
+		inner = protowire.AppendVarint(inner, 1)
+		var body []byte
+		body = protowire.AppendTag(body, 2, protowire.BytesType)
+		body = protowire.AppendBytes(body, protowire.AppendBytes(protowire.AppendTag(nil, 2, protowire.BytesType), inner))
+
+		_, err := decodeCanvasThreadMetadata(body)
+		require.ErrorIs(t, err, ErrCanvasMissingThreadMetadata)
+	})
+
+	t.Run("never commented canvas omits the table", func(t *testing.T) {
+		got, err := decodeCanvasThreadMetadata(readEditor1Fixture(t, "canvas_editor1_never_commented.bin"))
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+
+	t.Run("malformed document metadata", func(t *testing.T) {
+		// A truncated varint inside 2.2.6 hides whether field 16 is there.
+		document := protowire.AppendTag(nil, 2, protowire.VarintType)
+		document = append(document, 0x80)
+
+		_, err := decodeCanvasThreadMetadata(wrapEditor1Document(document))
+		require.ErrorIs(t, err, ErrCanvasMissingThreadMetadata)
+		assert.Contains(t, err.Error(), "malformed document metadata")
+	})
+
+	t.Run("thread table with unexpected wire type", func(t *testing.T) {
+		document := protowire.AppendTag(nil, 16, protowire.VarintType)
+		document = protowire.AppendVarint(document, 1)
+
+		_, err := decodeCanvasThreadMetadata(wrapEditor1Document(document))
+		require.ErrorIs(t, err, ErrCanvasMissingThreadMetadata)
+		assert.Contains(t, err.Error(), "wire type 0")
+	})
+
+	t.Run("captured single comment", func(t *testing.T) {
+		got, err := decodeCanvasThreadMetadata(readEditor1Fixture(t, "canvas_editor1_one_comment.bin"))
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		assert.Equal(t, canvasThreadMetadata{
+			ThreadID:        "temp:C:OYP000000000000000000000fa4f",
+			ReplyCount:      1,
+			LatestMessageTS: "1700000000.000001",
+		}, got[0])
+	})
+
+	t.Run("captured resolved thread with replies deleted", func(t *testing.T) {
+		got, err := decodeCanvasThreadMetadata(readEditor1Fixture(t, "canvas_editor1_replies_deleted.bin"))
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		assert.Zero(t, got[0].ReplyCount)
+		assert.Equal(t, "1700000000.000001", got[0].LatestMessageTS)
 	})
 
 	t.Run("missing thread ID", func(t *testing.T) {
@@ -419,7 +496,8 @@ func TestClient_CanvasThreadRoots(t *testing.T) {
 		require.ErrorIs(t, err, errCanvasMissingUserID)
 	})
 
-	t.Run("missing thread metadata table", func(t *testing.T) {
+	t.Run("never commented canvas has no roots", func(t *testing.T) {
+		editorBody := readEditor1Fixture(t, "canvas_editor1_never_commented.bin")
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/api/quip.lookupThreadIds":
@@ -427,7 +505,29 @@ func TestClient_CanvasThreadRoots(t *testing.T) {
 			case "/canvas/collab/controller-init":
 				_, _ = io.WriteString(w, `{"user_id":"ZEH9EA5279K"}`)
 			case "/canvas/-/load-data/editor/1":
-				// An empty response has no thread metadata table.
+				w.Header().Set("Content-Type", "application/octet-stream")
+				_, _ = w.Write(editorBody)
+			default:
+				t.Errorf("unexpected request path %q", r.URL.Path)
+			}
+		}))
+		defer srv.Close()
+
+		cl := Client{cl: http.DefaultClient, webclientAPI: srv.URL + "/api/"}
+		got, err := cl.CanvasThreadRoots(t.Context(), fileID)
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+
+	t.Run("missing document metadata", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/quip.lookupThreadIds":
+				_, _ = io.WriteString(w, `{"ok":true,"lookup":{"`+fileID+`":"`+oypID+`"}}`)
+			case "/canvas/collab/controller-init":
+				_, _ = io.WriteString(w, `{"user_id":"ZEH9EA5279K"}`)
+			case "/canvas/-/load-data/editor/1":
+				// An empty response has no document metadata (2.2.6).
 			default:
 				t.Errorf("unexpected request path %q", r.URL.Path)
 			}
