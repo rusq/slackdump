@@ -376,7 +376,7 @@ func Test_hasSlackErrorCode(t *testing.T) {
 		{"wrapped in retry failure", newAPIError("canvas.threadRoots", &network.ErrRetryFailed{Err: fmt.Errorf("x: %w", &edge.APIError{Err: "not_visible"})}), []string{"not_visible"}, true},
 		{"different code", slack.SlackErrorResponse{Err: "not_visible"}, []string{"invalid_auth"}, false},
 		{"text only", errors.New("invalid_auth"), []string{"invalid_auth"}, false},
-		{"typed nil edge error", fmt.Errorf("x: %w", nilEdge), []string{""}, false},
+		{"typed nil edge error", fmt.Errorf("x: %w", nilEdge), []string{"", "invalid_auth"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, hasSlackErrorCode(tc.err, tc.codes...)) })
 	}
@@ -643,6 +643,44 @@ func TestStream_canvasDiscussions(t *testing.T) {
 		cs := New(&canvasSlack{Slack: ms, supported: true, err: context.Canceled}, network.NoLimits)
 		err := cs.canvasDiscussions(ctx, mc, cm, make(chan canvasThreadRequest), make(chan canvasThreadResult), make(chan Result), channelRequest{}, owner, "FCANVAS")
 		require.ErrorIs(t, err, context.Canceled)
+	})
+
+	t.Run("edge thread roots error", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			code       string
+			wantResult bool
+		}{
+			{"invalid auth is fatal and published", "invalid_auth", true},
+			{"not visible is skipped", "not_visible", false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					ctrl := gomock.NewController(t)
+					canvasClient := &canvasSlack{
+						Slack:     mock_client.NewMockSlack(ctrl),
+						supported: true,
+						err:       fmt.Errorf("canvas quip.lookupThreadIds: %w", &edge.APIError{Err: tc.code, Endpoint: "quip.lookupThreadIds"}),
+					}
+					cs := New(canvasClient, network.NoLimits)
+					results := make(chan Result, 1)
+
+					err := cs.canvasDiscussions(context.Background(), mock_processor.NewMockConversations(ctrl), mock_processor.NewMockCanvasMessenger(ctrl), make(chan canvasThreadRequest), make(chan canvasThreadResult), results, channelRequest{}, owner, "FCANVAS")
+
+					require.Error(t, err)
+					assert.Equal(t, tc.wantResult, canvasErrorIsFatal(err))
+					if !tc.wantResult {
+						assert.Empty(t, results)
+						return
+					}
+					require.Len(t, results, 1)
+					result := <-results
+					assert.Equal(t, RTCanvasThread, result.Type)
+					assert.Equal(t, "CCANVAS", result.ChannelID)
+					assert.True(t, hasSlackErrorCode(result.Err, "invalid_auth"))
+				})
+			})
+		}
 	})
 
 	t.Run("processor failure publishes result", func(t *testing.T) {
