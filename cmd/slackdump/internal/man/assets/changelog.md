@@ -1,6 +1,23 @@
 # What's New?
 
-## Unreleased
+## v4.6.1
+
+### New Features
+
+- **Progress display** for `slackdump archive` and `slackdump resume`: the
+  opt-in `-progress` flag shows channel and thread progress on stderr,
+  redrawn every `-progress-interval` (default `5s`). Log messages, including
+  rate-limit notices, still print above the panel. When stderr is not a
+  terminal, a summary is printed at the end of the run. Contributed by
+  [@volker-fr](https://github.com/volker-fr) (#772).
+
+### Deprecations
+
+- The `-legacy` flag (chunk file storage) is deprecated and will be removed in
+  v4.7.0. `archive`, `dump` and `export` now log a warning when it is set. For
+  `archive`, convert existing chunk archives with
+  `slackdump convert -f database -o <output_dir> <chunk_dir>`; for `dump` and
+  `export`, remove the flag, as the output format is unaffected.
 
 ### Bug Fixes
 
@@ -12,6 +29,46 @@
   default 100, so large channels need about 10 times fewer
   `conversations.members` calls (#784). Enterprise workspaces fetch members
   differently and are not affected.
+- An expired or revoked session (`invalid_auth`, `not_authed`,
+  `token_revoked`, `token_expired`, `account_inactive`) during Canvas
+  processing now stops the run with an error. Previously, most of these were
+  logged as a warning, and the run finished successfully with the Canvas
+  discussions missing.
+- Canvas warnings now give a readable reason (not visible to this user, no
+  access, Canvas deleted) whichever Slack API call failed.
+- `conversations.members`, `files.info` and the Canvas comment lookup no
+  longer share the rate limit of `conversations.history`, so fetching member
+  lists for large channels does not hold up message downloads. File search
+  now has its own rate limit instead of sharing message search's.
+- Slack links with a too-short message ID, such as `/archives/C1/p123`, no
+  longer crash Slackdump when given on the command line or opened in the
+  viewer (`slackdump view`). The viewer redirects such links, and links with
+  an invalid `thread_ts`, to the channel page.
+- MCP server (`slackdump mcp`):
+  - Calling `command_help` twice for the same command, or once for `mcp`,
+    crashed the server. It now works, and a failure in any tool is returned
+    as an error instead of stopping the server.
+  - `get_messages` and `get_thread` return `[]` instead of `null` when nothing
+    matches.
+  - Tools now carry correct annotations: read tools are marked read-only and
+    non-destructive. `load_source` stays marked destructive, because opening
+    an older archive upgrades its database in place.
+  - `get_messages` now includes thread replies that were also sent to the
+    channel.
+  - The server warns when `-listen` binds to an address other than loopback,
+    as the HTTP transport has no authentication.
+  - Shutdown of the HTTP transport no longer hangs on a client that does not
+    disconnect; it gives up after 5 seconds.
+  - The server reports the Slackdump version to clients instead of `1.0.0`.
+  - `slackdump mcp` no longer prints the version banner on stdout, where it
+    came before the JSON-RPC stream of the stdio transport.
+
+### Documentation
+
+- `slackdump help resume` now explains how resume chooses each channel's
+  start time, why dormant channels are re-fetched on every run, and how
+  `-time-from` and `-skip-stale-channels` interact with it (#779).
+- Updated the `slackdump.1` man page to the current commands and flags.
 
 ## v4.6.0
 
