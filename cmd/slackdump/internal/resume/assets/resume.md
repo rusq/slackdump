@@ -34,6 +34,32 @@ steps:
    slackdump convert -format <your-format> slackdump_20241231_150405
    ```
 
+### Where each channel starts.
+
+Resume works out a start time for each channel from the archive itself, not
+from the date of the last run: it takes the newest message stored from that
+channel's history and subtracts `-lookback` (one week by default). With
+`-threads`, each stored thread starts the same way, from its newest stored
+reply. Messages at the start time itself are not fetched again.
+
+The start only moves forward when a channel gets new messages. A channel whose
+last message was on 15 October 2016 is fetched from 8 October 2016 on every
+run, so each run requests that week's messages again, along with the threads
+that start in it. On an archive with many dormant channels, this adds API
+calls and rate-limit waits to every run, and stores duplicate rows (see
+`-dedupe` below).
+
+`-time-from` does not change a stored start, even when it is later. It applies
+only to channels without one: channels found with `-refresh`, and channels
+named on the command line. Naming a channel replaces its stored start, so give
+the date with it if you need one, for example `C123,2024-01-01`. `-time-to`
+applies to all channels.
+
+To cut the cost of dormant channels, use `-skip-stale-channels` (see "Skipping
+stale entities" below), which skips them before any API call. A shorter
+`-lookback` reduces the window re-fetched for every channel, but edits to
+messages before the window, and new threads on them, are then missed.
+
 ### Discovering new channels.
 
 Use `-refresh` to discover additional channels while resuming an existing

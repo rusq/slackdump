@@ -55,8 +55,13 @@ slackdump resume /backups/myworkspace
 ```
 
 Resume reads the existing database to determine where each channel left off and
-only fetches messages newer than the last recorded timestamp. This is far
-faster than re-archiving from scratch.
+fetches messages from the channel's newest archived message, minus a lookback
+window (`-lookback`, one week by default) that catches late edits and replies.
+This is far faster than re-archiving from scratch. A channel with no new
+messages is re-fetched from the same point on every run, and `-time-from`
+applies only to channels without a stored start (new channels found with
+`-refresh`, and channels named on the command line); see `slackdump help
+resume` for details and for `-skip-stale-channels`.
 
 See the [Troubleshooting](troubleshooting.md#resume--incremental-backups) page
 if resume hangs or is unexpectedly slow.

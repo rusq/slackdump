@@ -68,7 +68,8 @@ type ResumeParams struct {
 	// not just changed.
 	RecordOnlyNewUsers bool
 	// Lookback specifies the lookback parameter. The "oldest" timestamp for
-	// API requests will be set to Now()-Lookback.  This is required to capture
+	// each channel's (or thread's) API requests is set to the timestamp of
+	// its newest archived message minus Lookback.  This is required to capture
 	// new threads on historical messages, otherwise, new threads on old messages
 	// will not be fetched.
 	Lookback *extDuration
@@ -105,7 +106,7 @@ func init() {
 	CmdResume.Flag.BoolVar(&resumeFlags.Refresh, "refresh", false, "refresh the list of channels")
 	CmdResume.Flag.BoolVar(&resumeFlags.IncludeThreads, "threads", false, "include threads (slow, and flaky business)")
 	CmdResume.Flag.BoolVar(&resumeFlags.RecordOnlyNewUsers, "only-new-users", true, "record only new or updated users")
-	CmdResume.Flag.Var(resumeFlags.Lookback, "lookback", "lookback window `duration`")
+	CmdResume.Flag.Var(resumeFlags.Lookback, "lookback", "start each channel (and thread, with -threads) this `duration` before its newest archived message")
 	CmdResume.Flag.BoolVar(&resumeFlags.SkipCompleteThreads, "skip-complete-threads", false, "skip threads where DB already has all replies (faster, but won't detect edits/deletes)")
 	CmdResume.Flag.Var(resumeFlags.SkipStaleThreads, "skip-stale-threads", "skip thread entities whose latest reply is older than this `duration` (default: disabled)")
 	CmdResume.Flag.Var(resumeFlags.SkipStaleChannels, "skip-stale-channels", "skip channel entities whose latest message is older than this `duration` (default: disabled; pair with a periodic full-sweep run)")
