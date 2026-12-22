@@ -280,19 +280,22 @@ func (a *expmsgAccum) Append(ts time.Time, m *slack.Message) error {
 	if structures.IsThreadStart(m) && !structures.IsEmptyThread(m) {
 		// get the thread for the initial thread message only.
 		itTm, err := a.src.AllThreadMessages(a.ctx, a.channel.ID, m.ThreadTimestamp)
-		if err != nil {
-			if errors.Is(err, source.ErrNotFound) || errors.Is(err, source.ErrNotSupported) {
-				slog.Warn("not an error, possibly deleted thread not found in chunk file", "slack_link", a.channel.ID+":"+m.ThreadTimestamp, "in", "Append", "channel", a.channel.ID)
-				return nil
+		switch {
+		case err == nil:
+			thread = make([]slack.Message, 0, threadBufSz)
+			for tm, err := range itTm {
+				if err != nil {
+					return fmt.Errorf("error reading thread message: %w", err)
+				}
+				thread = append(thread, tm)
 			}
+		case errors.Is(err, source.ErrNotFound) || errors.Is(err, source.ErrNotSupported):
+			// The thread replies are not in the source (e.g. a deleted
+			// thread).  The message itself is still valid, so export it
+			// without the reply statistics instead of dropping it.
+			slog.Warn("not an error, possibly deleted thread not found in chunk file", "slack_link", a.channel.ID+":"+m.ThreadTimestamp, "in", "Append", "channel", a.channel.ID)
+		default:
 			return err
-		}
-		thread = make([]slack.Message, 0, threadBufSz)
-		for tm, err := range itTm {
-			if err != nil {
-				return fmt.Errorf("error reading thread message: %w", err)
-			}
-			thread = append(thread, tm)
 		}
 	}
 

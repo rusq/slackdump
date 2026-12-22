@@ -24,10 +24,16 @@ import (
 
 	"github.com/rusq/fsadapter"
 	"github.com/rusq/slack"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
+	"github.com/rusq/slackdump/v4/export"
 	"github.com/rusq/slackdump/v4/internal/chunk"
 	"github.com/rusq/slackdump/v4/internal/fixtures"
+	"github.com/rusq/slackdump/v4/internal/structures"
 	"github.com/rusq/slackdump/v4/source"
+	"github.com/rusq/slackdump/v4/source/mock_source"
 )
 
 func Test_transform(t *testing.T) {
@@ -229,4 +235,43 @@ func TestExpConverter_newAccumulator(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExpmsgAccum_Append(t *testing.T) {
+	t.Run("thread parent is kept when its replies are not found", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		src := mock_source.NewMockSourcer(ctrl)
+		src.EXPECT().
+			AllThreadMessages(gomock.Any(), "C123", "1700000000.000100").
+			Return(nil, source.ErrNotFound)
+
+		var got []export.ExportMessage
+		acc := &expmsgAccum{
+			ctx:     t.Context(),
+			channel: &slack.Channel{GroupConversation: slack.GroupConversation{Conversation: slack.Conversation{ID: "C123"}}},
+			src:     src,
+			trgdir:  "general",
+			uidx:    map[string]*slack.User{},
+			flushFn: func(_ string, mm []export.ExportMessage) error {
+				got = append(got, mm...)
+				return nil
+			},
+		}
+
+		parent := slack.Message{Msg: slack.Msg{
+			Timestamp:       "1700000000.000100",
+			ThreadTimestamp: "1700000000.000100",
+			LatestReply:     "1700000050.000200",
+			ReplyCount:      1,
+			Text:            "thread parent",
+		}}
+		ts, err := structures.ParseSlackTS(parent.Timestamp)
+		require.NoError(t, err)
+
+		require.NoError(t, acc.Append(ts, &parent))
+		require.NoError(t, acc.Flush())
+
+		require.Len(t, got, 1, "the thread parent must not be dropped from the export")
+		assert.Equal(t, "thread parent", got[0].Text)
+	})
 }
