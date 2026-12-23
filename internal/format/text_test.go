@@ -47,6 +47,13 @@ var (
 		Timestamp:   "1641541791.000000",
 		Text:        "message 3",
 	}}}
+	testMsg5 = types.Message{Message: slack.Message{Msg: slack.Msg{
+		ClientMsgID: "5b2ff3ab-0c5c-4a71-9d6b-6c3f4f3c0b52",
+		Type:        "message",
+		User:        "U10H7D9RR",
+		Timestamp:   "1638497791.040300",
+		Text:        "<@UP58RAHCJ> 1 &lt; 2 &amp; 3",
+	}}}
 	testMsg4t = types.Message{
 		Message: slack.Message{Msg: slack.Msg{
 			ClientMsgID:     "931db474-6ea8-43bc-9ff7-804309716ded",
@@ -76,6 +83,7 @@ func TestText_Conversation(t *testing.T) {
 		m       []types.Message
 		prefix  string
 		userIdx structures.UserIndex
+		users   []slack.User
 	}
 	tests := []struct {
 		name    string
@@ -85,14 +93,20 @@ func TestText_Conversation(t *testing.T) {
 	}{
 		{
 			"two messages from the same person, not very far apart, with html escaped char",
-			args{[]types.Message{testMsg1, testMsg2}, "", nil},
+			args{[]types.Message{testMsg1, testMsg2}, "", nil, nil},
 			"\n> <external>:U10H7D9RR [U10H7D9RR] @ 03/12/2021 02:15:51 Z:\nTest message < > < >\nmessage 2\n",
 			false,
 		},
 		{
 			"two messages from the same person, far apart",
-			args{[]types.Message{testMsg1, testMsg4t}, "", nil},
+			args{[]types.Message{testMsg1, testMsg4t}, "", nil, nil},
 			"\n> <external>:U10H7D9RR [U10H7D9RR] @ 03/12/2021 02:15:51 Z:\nTest message < > < >\n\n> <external>:UP58RAHCJ [UP58RAHCJ] @ 03/12/2021 09:47:34 Z:\nmessage 4\n|   \n|   > <external>:U01HPAR0YFN [U01HPAR0YFN] @ 03/12/2021 18:05:26 Z:\n|   blah blah, reply 1\n",
+			false,
+		},
+		{
+			"mentions and html escapes in the second message of the same person",
+			args{[]types.Message{testMsg1, testMsg5}, "", nil, []slack.User{{ID: "U10H7D9RR", Name: "bob"}, {ID: "UP58RAHCJ", Name: "alice"}}},
+			"\n> bob [U10H7D9RR] @ 03/12/2021 02:15:51 Z:\nTest message < > < >\n<@alice> 1 < 2 & 3\n",
 			false,
 		},
 	}
@@ -101,7 +115,7 @@ func TestText_Conversation(t *testing.T) {
 			buf := &bytes.Buffer{}
 			txt := NewText()
 
-			if err := txt.Conversation(t.Context(), buf, nil, &types.Conversation{Messages: tt.args.m}); (err != nil) != tt.wantErr {
+			if err := txt.Conversation(t.Context(), buf, tt.args.users, &types.Conversation{Messages: tt.args.m}); (err != nil) != tt.wantErr {
 				t.Errorf("Session.generateText() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
