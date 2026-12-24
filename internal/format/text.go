@@ -93,14 +93,15 @@ func (txt *Text) txtConversations(w io.Writer, m []types.Message, prefix string,
 		if err != nil {
 			return err
 		}
+		text := html.UnescapeString(repl.Replace(message.Text))
 		diff := t.Sub(prevTime)
 		if prevMsg.User == message.User && diff < txt.opts.msgSplitAfter {
-			fmt.Fprintf(w, prefix+"%s\n", message.Text)
+			fmt.Fprintf(w, prefix+"%s\n", text)
 		} else {
 			fmt.Fprintf(w, prefix+"\n"+prefix+"> %s [%s] @ %s:\n%s\n",
 				userIdx.Sender(&message.Message), message.User,
 				t.Format(textTimeFmt),
-				prefix+html.UnescapeString(repl.Replace(message.Text)),
+				prefix+text,
 			)
 		}
 		if len(message.ThreadReplies) > 0 {
