@@ -68,10 +68,10 @@ func (s *Slack) metImage(ie slack.MixedElement) (string, string, error) {
 	return fmt.Sprintf(`<img src="%s" alt="%s">`, escape(safeURI), escape(e.AltText)), "", nil
 }
 
-func (*Slack) metText(ie slack.MixedElement) (string, string, error) {
+func (s *Slack) metText(ie slack.MixedElement) (string, string, error) {
 	e, ok := ie.(*slack.TextBlockObject)
 	if !ok {
 		return "", "", NewErrIncorrectType(&slack.TextBlockObject{}, ie)
 	}
-	return escape(e.Text), "", nil
+	return s.renderRefs(e.Text), "", nil
 }
