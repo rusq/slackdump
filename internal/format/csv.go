@@ -68,28 +68,10 @@ func (c *CSV) Conversation(ctx context.Context, w io.Writer, u []slack.User, con
 	ui := types.Users(u).IndexByID()
 	repl := userReplacer(ui)
 
-	write := func(m *types.Message) error {
+	for _, m := range conv.Messages {
 		text := html.UnescapeString(repl.Replace(m.Text))
-		return csv.Write([]string{m.Timestamp, conv.Name, ui.DisplayName(m.User), text})
-	}
-
-	inChannel := make(map[string]struct{}, len(conv.Messages))
-	for i := range conv.Messages {
-		inChannel[conv.Messages[i].Timestamp] = struct{}{}
-	}
-	for i := range conv.Messages {
-		m := &conv.Messages[i]
-		if err := write(m); err != nil {
+		if err := csv.Write([]string{m.Timestamp, conv.Name, ui.DisplayName(m.User), text}); err != nil {
 			return err
-		}
-		for j := range m.ThreadReplies {
-			reply := &m.ThreadReplies[j]
-			if _, ok := inChannel[reply.Timestamp]; ok {
-				continue // also sent to the channel, has its own row
-			}
-			if err := write(reply); err != nil {
-				return err
-			}
 		}
 	}
 	return nil

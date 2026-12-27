@@ -29,17 +29,6 @@ import (
 func TestCSV_Conversation(t *testing.T) {
 	users := []slack.User{{ID: "U10H7D9RR", Name: "bob"}, {ID: "UP58RAHCJ", Name: "alice"}}
 
-	broadcast := types.Message{Message: slack.Message{Msg: slack.Msg{
-		Type:            "message",
-		SubType:         "thread_broadcast",
-		User:            "U10H7D9RR",
-		Timestamp:       "1638554730.000000",
-		ThreadTimestamp: "1638524854.042000",
-		Text:            "reply 2",
-	}}}
-	withBroadcast := testMsg4t
-	withBroadcast.ThreadReplies = []types.Message{testMsg4t.ThreadReplies[0], broadcast}
-
 	tests := []struct {
 		name  string
 		m     []types.Message
@@ -51,18 +40,10 @@ func TestCSV_Conversation(t *testing.T) {
 			"1638497791.040300,general,bob,<@alice> 1 < 2 & 3\n",
 		},
 		{
-			"thread replies follow the parent message",
+			"plain messages",
 			[]types.Message{testMsg4t, testMsg3},
 			"1638524854.042000,general,alice,message 4\n" +
-				"1638554726.042700,general,<external>:U01HPAR0YFN,\"blah blah, reply 1\"\n" +
 				"1641541791.000000,general,bob,message 3\n",
-		},
-		{
-			"reply that is also sent to the channel is written once",
-			[]types.Message{withBroadcast, broadcast},
-			"1638524854.042000,general,alice,message 4\n" +
-				"1638554726.042700,general,<external>:U01HPAR0YFN,\"blah blah, reply 1\"\n" +
-				"1638554730.000000,general,bob,reply 2\n",
 		},
 	}
 	for _, tt := range tests {
