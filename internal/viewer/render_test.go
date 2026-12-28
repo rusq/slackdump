@@ -91,6 +91,43 @@ func TestRenderChannel(t *testing.T) {
 					}
 				}
 			}
+			if strings.Contains(body, `class="reactions"`) {
+				t.Error("RenderChannel() should not render the reactions block without reactions")
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		mode renderer.Mode
+	}{
+		{name: "live with reactions", mode: renderer.ModeLive},
+		{name: "static with reactions", mode: renderer.ModeStatic},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := newTestViewer(tc.mode)
+			v.src = newViewerRouteSource()
+			v.src.(*aliasSourceStub).msgs = map[string][]slack.Message{"C1": {{Msg: slack.Msg{
+				Timestamp: "1710000000.000001",
+				Text:      "hello",
+				Reactions: []slack.ItemReaction{
+					{Name: "tada", Count: 2, Users: []string{"U1"}},
+					{Name: "<b>", Count: 1},
+				},
+			}}}}
+			var buf bytes.Buffer
+			if err := v.RenderChannel(context.Background(), "C1", &buf); err != nil {
+				t.Fatalf("RenderChannel() error = %v", err)
+			}
+			body := buf.String()
+			for _, marker := range []string{
+				`🎉 <span class="reaction-count">2</span>`,
+				`and 1 more reacted with :tada:"`,
+				`:&lt;b&gt;: <span class="reaction-count">1</span>`,
+			} {
+				if !strings.Contains(body, marker) {
+					t.Errorf("RenderChannel() missing reaction markup %q", marker)
+				}
+			}
 		})
 	}
 }

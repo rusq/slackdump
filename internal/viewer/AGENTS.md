@@ -11,6 +11,7 @@
 | `viewer.go` | `Viewer` struct, `New()`, HTTP server setup, route registration, channel classification |
 | `handlers.go` | All HTTP handlers, `mainView` data struct, `setConversation` helper |
 | `filestorage.go` | `fileByIDStorage` optional extension interface + `fileByID` helper |
+| `reactions.go` | Emoji reactions: resolves reaction names to unicode, lists who reacted |
 | `template.go` | Template compilation (`initTemplates`), FuncMap, sender classification |
 | `templates/index.html` | All HTML template defines (full page + HTMX partials + JS) |
 | `templates/styles.html` | All CSS (single `hx_css` define, CSS variables, dark mode) |
