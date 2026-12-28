@@ -18,11 +18,12 @@ package diag
 import (
 	"bytes"
 	"context"
-	"fmt"
+	"errors"
+	"io"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/rusq/slack"
@@ -30,90 +31,136 @@ import (
 
 	"github.com/rusq/fsadapter/mocks/mock_fsadapter"
 
+	"github.com/rusq/slackdump/v4/internal/network"
 	"github.com/rusq/slackdump/v4/internal/testutil"
 	"github.com/rusq/slackdump/v4/mocks/mock_downloader"
 )
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func init() {
 	slog.SetLogLoggerLevel(slog.LevelDebug)
 }
 
-func Test_httpget_GetFileContext(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintln(w, "Hello, client")
-	}))
-	defer srv.Close()
+func Test_debugdl_GetFileContext(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 
-	errsrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "error", http.StatusInternalServerError)
-	}))
-	defer errsrv.Close()
-
-	type args struct {
-		ctx         context.Context
-		downloadURL string
-	}
-	tests := []struct {
-		name    string
-		h       httpget
-		args    args
-		wantW   string
-		wantErr bool
+	for _, tt := range []struct {
+		name, url string
+		wantErr   error
 	}{
-		{
-			name: "invalid URL",
-			h:    httpget{},
-			args: args{
-				ctx:         t.Context(),
-				downloadURL: "invalidURL",
-			},
-			wantW:   "",
-			wantErr: true,
-		},
-		{
-			name: "missing token in the URL",
-			h:    httpget{},
-			args: args{
-				ctx:         t.Context(),
-				downloadURL: srv.URL,
-			},
-			wantW:   "",
-			wantErr: true,
-		},
-		{
-			name: "all ok",
-			h:    httpget{},
-			args: args{
-				ctx:         t.Context(),
-				downloadURL: srv.URL + "?t=token",
-			},
-			wantW:   "Hello, client\n",
-			wantErr: false,
-		},
-		{
-			name: "error",
-			h:    httpget{},
-			args: args{
-				ctx:         t.Context(),
-				downloadURL: errsrv.URL + "?t=token",
-			},
-			wantW:   "",
-			wantErr: true,
-		},
-	}
-	for _, tt := range tests {
+		{"non-Slack host", "https://example.org/file?t=secret", network.ErrUntrustedFileURL},
+		{"HTTP", "http://files.slack.com/file?t=secret", network.ErrUntrustedFileURL},
+		{"missing token", "https://files.slack.com/file", errNoToken},
+		{"empty token", "https://files.slack.com/file?t=", errNoToken},
+		{"valid file", "https://files.slack.com/private/report.pdf?t=secret", nil},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			h := httpget{}
-			w := &bytes.Buffer{}
-			if err := h.GetFileContext(tt.args.ctx, tt.args.downloadURL, w); (err != nil) != tt.wantErr {
-				t.Errorf("httpget.GetFileContext() error = %v, wantErr %v", err, tt.wantErr)
+			logs.Reset()
+			err := (debugdl{}).GetFileContext(t.Context(), tt.url, io.Discard)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("got %v, want %v", err, tt.wantErr)
+			}
+			if err != nil {
+				if logs.Len() != 0 {
+					t.Errorf("unexpected preview for rejected URL: %s", logs.String())
+				}
 				return
 			}
-			if gotW := w.String(); gotW != tt.wantW {
-				t.Errorf("httpget.GetFileContext() = %v, want %v", gotW, tt.wantW)
+			got := logs.String()
+			if !strings.Contains(got, "file=report.pdf") || strings.Contains(got, "secret") || strings.Contains(got, "private") {
+				t.Errorf("expected filename-only preview, got %q", got)
 			}
 		})
 	}
+}
+
+func Test_httpget_GetFileContext(t *testing.T) {
+	const file = "https://files.slack.com/download?t=secret"
+	for _, tt := range []struct {
+		name, initial, redirect string
+		calls                   int
+		wantErr                 error
+	}{
+		{"invalid URL", "invalidURL", "", 0, network.ErrUntrustedFileURL},
+		{"non-Slack host", "https://example.org/file?t=secret", "", 0, network.ErrUntrustedFileURL},
+		{"HTTP", "http://files.slack.com/file?t=secret", "", 0, network.ErrUntrustedFileURL},
+		{"missing token", "https://files.slack.com/download", "", 0, errNoToken},
+		{"Slack", file, "", 1, nil},
+		{"GovSlack", "https://files.slack-gov.com/download?t=secret", "", 1, nil},
+		{"workspace redirect", file, "https://team.slack.com/file", 2, nil},
+		{"untrusted redirect", file, "https://example.org/file?t=secret", 1, network.ErrUntrustedFileURL},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			h := httpget{transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if r.Method != http.MethodGet || r.URL.String() != tt.initial && r.URL.String() != tt.redirect {
+					t.Fatalf("unexpected request %s %s", r.Method, r.URL)
+				}
+				resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("body"))}
+				if calls == 1 && tt.redirect != "" {
+					resp.StatusCode = http.StatusFound
+					resp.Header = http.Header{"Location": {tt.redirect}}
+				}
+				return resp, nil
+			})}
+			var w bytes.Buffer
+			err := h.GetFileContext(t.Context(), tt.initial, &w)
+			if !errors.Is(err, tt.wantErr) || calls != tt.calls {
+				t.Fatalf("got %v and %d requests, want %v and %d", err, calls, tt.wantErr, tt.calls)
+			}
+			want := "body"
+			if err != nil {
+				want = ""
+			}
+			if w.String() != want {
+				t.Errorf("got %q, want %q", w.String(), want)
+			}
+		})
+	}
+	t.Run("redirect limit", func(t *testing.T) {
+		calls := 0
+		h := httpget{transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			if calls > 10 {
+				t.Fatal("redirect limit exceeded")
+			}
+			return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {file}}, Body: http.NoBody}, nil
+		})}
+		err := h.GetFileContext(t.Context(), file, io.Discard)
+		if err == nil || calls != 10 || strings.Contains(err.Error(), "secret") {
+			t.Fatalf("got %v after %d requests", err, calls)
+		}
+	})
+	t.Run("cancellation", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		h := httpget{transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			cancel()
+			if r.Context().Err() == nil {
+				t.Fatal("request not cancelled")
+			}
+			return nil, r.Context().Err()
+		})}
+		if err := h.GetFileContext(ctx, file, io.Discard); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	})
+	t.Run("HTTP error", func(t *testing.T) {
+		h := httpget{transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 500, Status: "500 Internal Server Error", Body: io.NopCloser(strings.NewReader("error"))}, nil
+		})}
+		var w bytes.Buffer
+		if err := h.GetFileContext(t.Context(), file, &w); err == nil || w.Len() != 0 {
+			t.Fatalf("got %v, body %q", err, w.String())
+		}
+	})
 }
 
 var (

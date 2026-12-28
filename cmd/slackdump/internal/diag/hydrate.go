@@ -24,8 +24,8 @@ import (
 	"iter"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -39,6 +39,7 @@ import (
 	"github.com/rusq/slackdump/v4/cmd/slackdump/internal/cfg"
 	"github.com/rusq/slackdump/v4/cmd/slackdump/internal/golang/base"
 	"github.com/rusq/slackdump/v4/downloader"
+	"github.com/rusq/slackdump/v4/internal/network"
 	"github.com/rusq/slackdump/v4/internal/structures"
 )
 
@@ -252,27 +253,56 @@ func downloadFiles(ctx context.Context, d downloader.GetFiler, trg fsadapter.FS,
 
 // httpget is an implementation of downloader that should be sufficient to download
 // files from the official export, as they have the token included.
-type httpget struct{}
+type httpget struct {
+	transport http.RoundTripper
+}
 
 var (
 	errUrlParse = errors.New("invalid URL")
 	errNoToken  = errors.New("missing token in the URL")
 )
 
-func (httpget) GetFileContext(ctx context.Context, downloadURL string, w io.Writer) error {
-	u, err := url.Parse(downloadURL)
+func newHydrateRequest(ctx context.Context, downloadURL string) (*http.Request, error) {
+	if err := network.ValidateSlackFileURL(downloadURL); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
 	if err != nil {
-		return fmt.Errorf("%w: %w", errUrlParse, err)
+		return nil, errUrlParse
 	}
-	if u.Query().Get("t") == "" {
+	if req.URL.Query().Get("t") == "" {
 		// won't be able to download without the token
-		return errNoToken
+		return nil, errNoToken
 	}
+	return req, nil
+}
 
-	// url seems valid
-	resp, err := http.Get(downloadURL)
+func (h httpget) GetFileContext(ctx context.Context, downloadURL string, w io.Writer) error {
+	req, err := newHydrateRequest(ctx, downloadURL)
 	if err != nil {
 		return err
+	}
+
+	cl := &http.Client{Transport: h.transport}
+	cl.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if err := network.ValidateSlackRedirectURL(req.URL.String()); err != nil {
+			return err
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	resp, err := cl.Do(req)
+	if err != nil {
+		// net/http includes the token-bearing URL in its error text.
+		if errors.Is(err, network.ErrUntrustedFileURL) {
+			return network.ErrUntrustedFileURL
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return hydrateRequestError{err}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -282,9 +312,18 @@ func (httpget) GetFileContext(ctx context.Context, downloadURL string, w io.Writ
 	return err
 }
 
+type hydrateRequestError struct{ cause error }
+
+func (hydrateRequestError) Error() string   { return "file download failed" }
+func (e hydrateRequestError) Unwrap() error { return e.cause }
+
 type debugdl struct{}
 
 func (debugdl) GetFileContext(ctx context.Context, downloadURL string, w io.Writer) error {
-	slog.Info("would download", "url", downloadURL)
+	req, err := newHydrateRequest(ctx, downloadURL)
+	if err != nil {
+		return err
+	}
+	slog.InfoContext(ctx, "would download", "file", path.Base(req.URL.Path))
 	return nil
 }
