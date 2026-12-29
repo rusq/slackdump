@@ -74,12 +74,17 @@ var skinTones = map[string]rune{
 	"skin-tone-6": '\U0001F3FF',
 }
 
+//go:generate go run gen_slackemoji.go
+
 // reactionEmoji returns the unicode emoji for the Slack reaction name, which may
 // have a skin tone suffix, i.e. "+1::skin-tone-2".  Names that have no unicode
 // equivalent, such as custom workspace emojis, are returned as ":name:".
 func reactionEmoji(name string) string {
 	base, tone, _ := strings.Cut(name, "::")
-	code, ok := emj.Find(":" + base + ":")
+	code, ok := slackEmoji[base]
+	if !ok {
+		code, ok = emj.Find(":" + base + ":")
+	}
 	if !ok {
 		return ":" + name + ":"
 	}

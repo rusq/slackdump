@@ -86,6 +86,12 @@ func Test_reactionEmoji(t *testing.T) {
 	}{
 		{"standard", "heart", "\u2764\ufe0f"},
 		{"flag", "flag-nz", "\U0001f1f3\U0001f1ff"},
+		{"slack satellite", "satellite", "\U0001f6f0\ufe0f"},
+		{"slack umbrella", "umbrella", "\u2602\ufe0f"},
+		{"slack snowman", "snowman", "\u2603\ufe0f"},
+		{"not in the library", "melting_face", "\U0001fae0"},
+		{"hyphenated", "man-shrugging", "\U0001f937\u200d\u2642\ufe0f"},
+		{"hyphenated with skin tone", "woman-facepalming::skin-tone-3", "\U0001f926\U0001f3fc\u200d\u2640\ufe0f"},
 		{"custom", "party_parrot", ":party_parrot:"},
 		{"skin tone", "+1::skin-tone-2", "\U0001f44d\U0001f3fb"},
 		{"skin tone replaces variation selector", "point_up::skin-tone-6", "\u261d\U0001f3ff"},
