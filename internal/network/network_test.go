@@ -25,6 +25,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rusq/slack"
@@ -82,6 +83,100 @@ func dAbs(d time.Duration) time.Duration {
 		return -d
 	}
 	return d
+}
+
+func TestValidateSlackFileURL(t *testing.T) {
+	tests := []struct {
+		name string
+		url  string
+		want bool
+	}{
+		{name: "Slack file URL", url: "https://files.slack.com/files-pri/T1-F1/download/file.txt", want: true},
+		{name: "GovSlack file URL", url: "https://files.slack-gov.com/files-pri/T1-F1/download/file.txt", want: true},
+		{name: "other valid Slack file path", url: "https://files.slack.com/archives/T1/p-123/file.txt", want: true},
+		{name: "mixed case host and scheme", url: "HTTPS://FILES.SLACK.COM/file.txt", want: true},
+		{name: "explicit HTTPS port", url: "https://files.slack.com:443/file.txt", want: true},
+		{name: "base Slack domain", url: "https://slack.com/file.txt"},
+		{name: "workspace subdomain", url: "https://workspace.slack.com/file.txt"},
+		{name: "API subdomain", url: "https://api.slack.com/file.txt"},
+		{name: "HTTP", url: "http://files.slack.com/file.txt"},
+		{name: "non-default port", url: "https://files.slack.com:8443/file.txt"},
+		{name: "empty port", url: "https://files.slack.com:/file.txt"},
+		{name: "suffix trick", url: "https://files.slack.com.attacker.example/file.txt"},
+		{name: "userinfo trick", url: "https://files.slack.com@attacker.example/file.txt"},
+		{name: "IP address", url: "https://127.0.0.1/file.txt"},
+		{name: "missing host", url: "https:///file.txt"},
+		{name: "local path", url: "files/F1/file.txt"},
+		{name: "empty", url: ""},
+		{name: "malformed URL", url: "://files.slack.com/file.txt"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateSlackFileURL(tt.url)
+			if (err == nil) != tt.want {
+				t.Fatalf("ValidateSlackFileURL(%q) error = %v, want valid = %v", tt.url, err, tt.want)
+			}
+			if !tt.want && !errors.Is(err, ErrUntrustedFileURL) {
+				t.Fatalf("ValidateSlackFileURL(%q) error = %v, want ErrUntrustedFileURL", tt.url, err)
+			}
+		})
+	}
+}
+
+func TestValidateSlackRedirectURL(t *testing.T) {
+	tests := []struct {
+		name string
+		url  string
+		want bool
+	}{
+		{name: "Slack file host", url: "https://files.slack.com/files-pri/T1-F1/file.txt", want: true},
+		{name: "workspace host", url: "https://team.slack.com/files-pri/T1-F1/file.txt", want: true},
+		{name: "enterprise host", url: "https://org.enterprise.slack.com/files-pri/T1-F1/file.txt", want: true},
+		{name: "GovSlack workspace host", url: "https://team.slack-gov.com/files-pri/T1-F1/file.txt", want: true},
+		{name: "base Slack domain", url: "https://slack.com/files-pri/T1-F1/file.txt", want: true},
+		{name: "explicit HTTPS port", url: "https://team.slack.com:443/file.txt", want: true},
+		{name: "suffix trick", url: "https://team.slack.com.attacker.example/file.txt"},
+		{name: "lookalike domain", url: "https://evilslack.com/file.txt"},
+		{name: "other domain", url: "https://attacker.example/file.txt"},
+		{name: "HTTP", url: "http://team.slack.com/file.txt"},
+		{name: "non-default port", url: "https://team.slack.com:8443/file.txt"},
+		{name: "userinfo trick", url: "https://team.slack.com@attacker.example/file.txt"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateSlackRedirectURL(tt.url)
+			if (err == nil) != tt.want {
+				t.Fatalf("ValidateSlackRedirectURL(%q) error = %v, want valid = %v", tt.url, err, tt.want)
+			}
+			if !tt.want && !errors.Is(err, ErrUntrustedFileURL) {
+				t.Fatalf("ValidateSlackRedirectURL(%q) error = %v, want ErrUntrustedFileURL", tt.url, err)
+			}
+		})
+	}
+}
+
+func TestIsLocalFileReference(t *testing.T) {
+	tests := []struct {
+		name string
+		ref  string
+		want bool
+	}{
+		{name: "empty", ref: "", want: false},
+		{name: "relative dump path", ref: "C1/attachments/F1-file.txt", want: true},
+		{name: "percent in name", ref: "C1/F1-100%.txt", want: true},
+		{name: "Windows path", ref: `C:\x\y.txt`, want: true},
+		{name: "HTTPS URL", ref: "https://files.slack.com/file.txt", want: false},
+		{name: "file URL", ref: "file:///etc/passwd", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IsLocalFileReference(tt.ref); got != tt.want {
+				t.Errorf("IsLocalFileReference(%q) = %v, want %v", tt.ref, got, tt.want)
+			}
+		})
+	}
 }
 
 func TestWithRetry(t *testing.T) {
@@ -329,6 +424,17 @@ func TestWithRetry(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Equal(t, 2, retries)
 	})
+	t.Run("retry requested on every attempt", func(t *testing.T) {
+		var calls int
+		err := WithRetry(t.Context(), rate.NewLimiter(rate.Inf, 1), 3, func(context.Context) error {
+			calls++
+			return ErrRetryPlease
+		})
+		assert.Equal(t, 3, calls)
+		assert.ErrorIs(t, err, &ErrRetryFailed{})
+		assert.Equal(t, ErrRetryPlease, errors.Unwrap(err))
+		assert.NotContains(t, err.Error(), "%!s(<nil>)")
+	})
 	t.Run("meaningful error message", func(t *testing.T) {
 		setWaitFunc(func(attempt int) time.Duration { return 50 * time.Millisecond })
 		t.Cleanup(func() { setWaitFunc(cubicWait) })
@@ -343,6 +449,155 @@ func TestWithRetry(t *testing.T) {
 		assert.ErrorIs(t, err, &ErrRetryFailed{})
 		var sce slack.StatusCodeError
 		assert.ErrorAs(t, errors.Unwrap(err), &sce)
+	})
+	t.Run("read-only Slack errors", func(t *testing.T) {
+		setWaitFunc(func(int) time.Duration { return time.Millisecond })
+		t.Cleanup(func() { setWaitFunc(cubicWait) })
+
+		t.Run("HTTP 200 Slack failures are retried", func(t *testing.T) {
+			for _, code := range []string{"fatal_error", "internal_error", "service_unavailable", "invalid_auth"} {
+				t.Run(code, func(t *testing.T) {
+					calls := 0
+					ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						calls++
+						assert.Equal(t, "token", r.FormValue("token"))
+						if calls == 1 {
+							fmt.Fprintf(w, `{"ok":false,"error":%q}`, code)
+							return
+						}
+						fmt.Fprint(w, `{"ok":true,"messages":[]}`)
+					}))
+					defer ts.Close()
+					client := slack.New("token", slack.OptionAPIURL(ts.URL+"/"))
+					err := WithRetry(t.Context(), rate.NewLimiter(rate.Inf, 1), 3, func(ctx context.Context) error {
+						_, err := client.GetConversationHistoryContext(ctx, &slack.GetConversationHistoryParameters{})
+						return err
+					}, RetryReadOnly)
+					assert.NoError(t, err)
+					assert.Equal(t, 2, calls)
+				})
+			}
+		})
+		t.Run("wrapped value failure retries after delay", func(t *testing.T) {
+			setWaitFunc(func(int) time.Duration { return 20 * time.Millisecond })
+			defer setWaitFunc(func(int) time.Duration { return time.Millisecond })
+			calls := 0
+			start := time.Now()
+			err := WithRetry(t.Context(), rate.NewLimiter(rate.Inf, 1), 2, func(context.Context) error {
+				calls++
+				if calls == 1 {
+					return fmt.Errorf("wrapped: %w", slack.SlackErrorResponse{Err: "fatal_error"})
+				}
+				return nil
+			}, RetryReadOnly)
+			assert.NoError(t, err)
+			assert.Equal(t, 2, calls)
+			assert.GreaterOrEqual(t, time.Since(start), 20*time.Millisecond)
+		})
+		t.Run("exhaustion preserves wrapped error", func(t *testing.T) {
+			original := fmt.Errorf("request: %w", slack.SlackErrorResponse{Err: "fatal_error"})
+			calls := 0
+			err := WithRetry(t.Context(), rate.NewLimiter(rate.Inf, 1), 3, func(context.Context) error { calls++; return original }, RetryReadOnly)
+			assert.ErrorIs(t, err, original)
+			assert.ErrorIs(t, err, &ErrRetryFailed{})
+			assert.Equal(t, 3, calls)
+		})
+		t.Run("invalid auth retry bounds and delay", func(t *testing.T) {
+			setWaitFunc(func(attempt int) time.Duration { return time.Duration(attempt+1) * time.Millisecond })
+			defer setWaitFunc(func(int) time.Duration { return time.Millisecond })
+			for _, tc := range []struct{ maxAttempts, wantCalls int }{{10, 10}, {0, 3}, {3, 3}, {2, 2}, {1, 1}} {
+				t.Run(fmt.Sprint(tc.maxAttempts), func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						original := fmt.Errorf("request: %w", slack.SlackErrorResponse{Err: "invalid_auth"})
+						start := time.Now()
+						var calls []time.Duration
+						err := WithRetry(context.Background(), rate.NewLimiter(rate.Inf, 1), tc.maxAttempts, func(context.Context) error {
+							calls = append(calls, time.Since(start))
+							return original
+						}, RetryReadOnly)
+						assert.ErrorIs(t, err, original)
+						assert.ErrorIs(t, err, &ErrRetryFailed{})
+						assert.Len(t, calls, tc.wantCalls)
+						for i, elapsed := range calls {
+							assert.Equal(t, time.Duration(i*(i+1)/2)*time.Millisecond, elapsed)
+						}
+						assert.Equal(t, time.Duration(tc.wantCalls*(tc.wantCalls+1)/2)*time.Millisecond, time.Since(start))
+					})
+				})
+			}
+		})
+		t.Run("invalid auth respects configured limit with mixed errors", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				original := fmt.Errorf("request: %w", slack.SlackErrorResponse{Err: "fatal_error"})
+				err := WithRetry(context.Background(), rate.NewLimiter(rate.Inf, 1), 10, func(context.Context) error {
+					calls++
+					if calls == 1 {
+						return slack.SlackErrorResponse{Err: "invalid_auth"}
+					}
+					return original
+				}, RetryReadOnly)
+				assert.Equal(t, 10, calls)
+				assert.ErrorIs(t, err, original)
+				assert.ErrorIs(t, err, &ErrRetryFailed{})
+			})
+		})
+		t.Run("auth errors fail fast under applicable policies", func(t *testing.T) {
+			for _, code := range []string{"invalid_auth", "token_expired", "token_revoked", "not_authed"} {
+				for _, readOnly := range []bool{false, true} {
+					if code == "invalid_auth" && readOnly {
+						continue
+					}
+					t.Run(fmt.Sprintf("%s/readOnly=%t", code, readOnly), func(t *testing.T) {
+						calls := 0
+						original := fmt.Errorf("request: %w", slack.SlackErrorResponse{Err: code})
+						var policies []RetryPolicy
+						if readOnly {
+							policies = append(policies, RetryReadOnly)
+						}
+						err := WithRetry(t.Context(), rate.NewLimiter(rate.Inf, 1), 3, func(context.Context) error { calls++; return original }, policies...)
+						assert.ErrorIs(t, err, original)
+						assert.Equal(t, 1, calls)
+					})
+				}
+			}
+		})
+		t.Run("general retry does not retry Slack API errors", func(t *testing.T) {
+			calls := 0
+			original := fmt.Errorf("request: %w", slack.SlackErrorResponse{Err: "fatal_error"})
+			err := WithRetry(t.Context(), rate.NewLimiter(rate.Inf, 1), 3, func(context.Context) error { calls++; return original })
+			assert.ErrorIs(t, err, original)
+			assert.Equal(t, 1, calls)
+		})
+		t.Run("cancellation interrupts delay", func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			calls := 0
+			err := WithRetry(ctx, rate.NewLimiter(rate.Inf, 1), 3, func(context.Context) error {
+				calls++
+				cancel()
+				return slack.SlackErrorResponse{Err: "fatal_error"}
+			}, RetryReadOnly)
+			assert.ErrorIs(t, err, context.Canceled)
+			assert.Equal(t, 1, calls)
+		})
+		t.Run("invalid auth cancellation interrupts delay", func(t *testing.T) {
+			setWaitFunc(func(int) time.Duration { return 5 * time.Second })
+			defer setWaitFunc(func(int) time.Duration { return time.Millisecond })
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				go func() { time.Sleep(2 * time.Second); cancel() }()
+				start := time.Now()
+				calls := 0
+				err := WithRetry(ctx, rate.NewLimiter(rate.Inf, 1), 3, func(context.Context) error {
+					calls++
+					return slack.SlackErrorResponse{Err: "invalid_auth"}
+				}, RetryReadOnly)
+				assert.ErrorIs(t, err, context.Canceled)
+				assert.Equal(t, 1, calls)
+				assert.Equal(t, 2*time.Second, time.Since(start))
+			})
+		})
 	})
 }
 

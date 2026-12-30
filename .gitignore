@@ -74,6 +74,7 @@ debug.test*
 *.prof
 *.pf
 
-# Dolt database files (added by bd init)
-.dolt/
 .mcp.json
+*.har
+*.jsonl
+*.trace

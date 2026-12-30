@@ -147,6 +147,11 @@ When using HTTP transport the server listens on `http://HOST:PORT/mcp` (the
 `/mcp` path is fixed).  The default listen address is `127.0.0.1:8483`; override
 it with `-listen HOST:PORT`.
 
+The HTTP server has no authentication, and `load_source` opens any path the
+client sends.  Keep it on a loopback address: with a non-loopback address,
+such as `-listen 0.0.0.0:8483`, anyone who can reach the port can make it open
+files on this machine, and the server prints a warning at startup.
+
 ## Available MCP Tools
 
 - **`load_source`** — Open (or switch to) a Slackdump archive at runtime.
@@ -165,8 +170,11 @@ it with `-listen HOST:PORT`.
 - **`path`** _(string, required)_ — Filesystem path to the archive file or
   directory.
 
-Closes the currently open archive (if any) and opens the one at `path`.  Only
-one source may be open at a time.
+Opens the archive at `path`, waits for active reads to finish, then closes the
+previous archive (if any) and makes the new one active. If opening fails or the
+wait is canceled, the previous archive remains active. Reads waiting behind a
+replacement can also be canceled. The server closes the active archive when it
+shuts down.
 
 #### `get_channel`
 
@@ -264,7 +272,9 @@ load_source(path="/path/to/another/archive.db")
 ```
 
 `load_source` also works when the server was started with an initial archive —
-it closes the current one and opens the new one.
+it opens the new archive and waits for active reads before replacing the
+current one. If opening fails or the wait is canceled, the current archive
+remains active.
 
 ## Integrating with Claude Desktop
 
@@ -386,6 +396,7 @@ config and restart OpenCode.
 
 - **`-transport`** _(default: `stdio`)_ — MCP transport: `stdio` or `http`.
 - **`-listen`** _(default: `127.0.0.1:8483`)_ — Listen address when
-  `-transport=http`.
+  `-transport=http`.  The server has no authentication: keep it on a loopback
+  address.
 - **`-new`** — Create a new AI project layout instead of starting the server.
   Supported layouts: `opencode`, `claude-code`, `copilot`, `codex`.

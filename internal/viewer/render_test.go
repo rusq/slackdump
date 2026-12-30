@@ -58,14 +58,40 @@ func TestRenderIndex(t *testing.T) {
 }
 
 func TestRenderChannel(t *testing.T) {
-	v := newTestViewer(renderer.ModeLive)
-	var buf bytes.Buffer
-	if err := v.RenderChannel(context.Background(), "C1", &buf); err != nil {
-		t.Fatalf("RenderChannel() error = %v", err)
-	}
-	body := buf.String()
-	if !strings.Contains(body, "<!DOCTYPE html>") {
-		t.Fatalf("RenderChannel() should produce a full HTML page")
+	for _, tc := range []struct {
+		name     string
+		mode     renderer.Mode
+		messages []slack.Message
+	}{
+		{name: "live with messages", mode: renderer.ModeLive, messages: []slack.Message{{Msg: slack.Msg{Timestamp: "1710000000.000001", Text: "hello"}}}},
+		{name: "live empty", mode: renderer.ModeLive},
+		{name: "static", mode: renderer.ModeStatic},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := newTestViewer(tc.mode)
+			v.src = newViewerRouteSource()
+			v.src.(*aliasSourceStub).msgs = map[string][]slack.Message{"C1": tc.messages}
+			var buf bytes.Buffer
+			if err := v.RenderChannel(context.Background(), "C1", &buf); err != nil {
+				t.Fatalf("RenderChannel() error = %v", err)
+			}
+			body := buf.String()
+			if !strings.Contains(body, "<!DOCTYPE html>") {
+				t.Fatal("RenderChannel() should produce a full HTML page")
+			}
+			for _, marker := range []string{`id="open-settings"`, `id="viewer-settings"`, `data-jump-latest disabled`, `<div data-conversation-content>`, `src="/static/viewer.js"`} {
+				if got, want := strings.Contains(body, marker), tc.mode == renderer.ModeLive; got != want {
+					t.Errorf("RenderChannel() contains %q = %v, want %v", marker, got, want)
+				}
+			}
+			if tc.mode == renderer.ModeLive {
+				for _, marker := range []string{`aria-labelledby="settings-title"`, `aria-describedby="settings-description"`, `for="conversation-start"`, `value="oldest"`, `value="latest"`, `id="settings-status" role="status" hidden`} {
+					if !strings.Contains(body, marker) {
+						t.Errorf("missing settings markup %q", marker)
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -162,6 +188,14 @@ func TestRenderChannel_StaticMode(t *testing.T) {
 	if !strings.Contains(body, `aria-controls="tab-panel-conversation"`) || !strings.Contains(body, `role="tabpanel"`) {
 		t.Fatalf("RenderChannel() static mode should preserve tab ARIA, got: %q", body)
 	}
+	if !strings.Contains(body, `<a href="/archives/C1/index.html"`) ||
+		!strings.Contains(body, `id="tab-btn-conversation">Conversation</a>`) {
+		t.Fatalf("RenderChannel() static mode should render the conversation tab as a link, got: %q", body)
+	}
+	if !strings.Contains(body, `<a href="/archives/C1/canvas/index.html"`) ||
+		!strings.Contains(body, `id="tab-btn-canvas">Canvas</a>`) {
+		t.Fatalf("RenderChannel() static mode should render the canvas tab as a link, got: %q", body)
+	}
 }
 
 func TestRenderCanvas_StaticModePreservesSandbox(t *testing.T) {
@@ -185,5 +219,14 @@ func TestRenderCanvas_StaticModePreservesSandbox(t *testing.T) {
 	}
 	if strings.Contains(body, ` hx-`) || strings.Contains(body, `<script`) {
 		t.Fatalf("RenderCanvas() static mode should not contain live attributes or scripts, got: %q", body)
+	}
+	if !strings.Contains(body, `<a href="/archives/C1/index.html"`) ||
+		!strings.Contains(body, `id="tab-btn-conversation">Conversation</a>`) {
+		t.Fatalf("RenderCanvas() static mode should link back to the conversation, got: %q", body)
+	}
+	if !strings.Contains(body, `<a href="/archives/C1/canvas/index.html"`) ||
+		!strings.Contains(body, `class="tab selected"`) ||
+		!strings.Contains(body, `id="tab-btn-canvas">Canvas</a>`) {
+		t.Fatalf("RenderCanvas() static mode should render the active canvas tab as a link, got: %q", body)
 	}
 }

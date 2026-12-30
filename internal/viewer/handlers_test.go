@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"iter"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -33,6 +34,32 @@ import (
 	"github.com/rusq/slackdump/v4/source"
 )
 
+type canvasCommentsSourceStub struct {
+	*aliasSourceStub
+	roots   []slack.Message
+	threads map[string][]slack.Message
+}
+
+func (s *canvasCommentsSourceStub) CanvasMessages(context.Context, string) (iter.Seq2[slack.Message, error], error) {
+	return messageSeq(s.roots), nil
+}
+
+func (s *canvasCommentsSourceStub) CanvasThreadMessages(_ context.Context, _ string, threadTS string) (iter.Seq2[slack.Message, error], error) {
+	return messageSeq(s.threads[threadTS]), nil
+}
+
+func newCanvasCommentsTestViewer(t *testing.T, roots []slack.Message, threads map[string][]slack.Message) *Viewer {
+	t.Helper()
+	base := newViewerRouteSource()
+	base.wi = &slack.AuthTestResponse{}
+	src := &canvasCommentsSourceStub{aliasSourceStub: base, roots: roots, threads: threads}
+	v, err := New(t.Context(), "", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
 func Test_isInvalid(t *testing.T) {
 	type args struct {
 		path string
@@ -45,11 +72,45 @@ func Test_isInvalid(t *testing.T) {
 		{"relative path", args{"../test.txt"}, true},
 		{"home dir ref", args{"~/test.txt"}, true},
 		{"filename with tilda #561", args{"test~1.txt"}, false},
+		{"channel ID", args{"C01SPFM1KNY"}, false},
+		{"channel and thread ID", args{"C01SPFM1KNY-1710000000.000001"}, false},
+		{"decoded GHSA-chj8-j5fv-r3r5 payload", args{"CO69735E8A-../../../priv/CO69735E8A"}, true},
+		{"backslash", args{`..\test.txt`}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := isInvalid(tt.args.path); got != tt.want {
 				t.Errorf("isInvalid() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func Test_isInvalidFilename(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want bool
+	}{
+		{"plain", "hello.txt", false},
+		{"double dot inside", "release..notes.txt", false},
+		{"triple dot inside", "Q3...final.xlsx", false},
+		{"leading tilde", "~draft.docx", false},
+		{"tilde inside #561", "test~1.txt", false},
+		{"hidden file", ".hidden", false},
+		{"empty", "", true},
+		{"dot", ".", true},
+		{"dot dot", "..", true},
+		{"parent traversal", "../x", true},
+		{"slash", "a/b", true},
+		{"backslash", `a\b`, true},
+		{"nul", "x\x00", true},
+		{"absolute", "/etc/passwd", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isInvalidFilename(tt.in); got != tt.want {
+				t.Errorf("isInvalidFilename(%q) = %v, want %v", tt.in, got, tt.want)
 			}
 		})
 	}
@@ -73,6 +134,7 @@ func TestStaticHandler_ServesEmbeddedAssets(t *testing.T) {
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			req.Host = "localhost"
 			rr := httptest.NewRecorder()
 
 			v.srv.Handler.ServeHTTP(rr, req)
@@ -320,6 +382,177 @@ func TestCanvasHandler_RendersHTMXPartial(t *testing.T) {
 	}
 }
 
+func TestCanvasCommentsHandler(t *testing.T) {
+	root := slack.Message{Msg: slack.Msg{
+		Timestamp:       "1720000000.000001",
+		ThreadTimestamp: "1720000000.000001",
+		ReplyCount:      1,
+		User:            "U1",
+		Text:            "context from the canvas",
+	}}
+
+	t.Run("HTMX list partial", func(t *testing.T) {
+		v := newCanvasCommentsTestViewer(t, []slack.Message{root}, nil)
+		req := httptest.NewRequest(http.MethodGet, "/archives/C1/canvas/comments", nil)
+		req.Host = "localhost"
+		req.Header.Set("HX-Request", "true")
+		rr := httptest.NewRecorder()
+
+		v.srv.Handler.ServeHTTP(rr, req)
+
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, want %d", rr.Code, http.StatusOK)
+		}
+		body := rr.Body.String()
+		if strings.Contains(body, "<!DOCTYPE html>") {
+			t.Fatalf("HTMX response should be a partial: %q", body)
+		}
+		for _, want := range []string{
+			`id="canvas-comments-heading"`,
+			"context from the canvas",
+			"1 reply",
+			`hx-target="#thread"`,
+			`aria-label="Close canvas comments panel"`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("HTMX response missing %q: %q", want, body)
+			}
+		}
+	})
+
+	t.Run("direct list keeps canvas and sidebar", func(t *testing.T) {
+		v := newCanvasCommentsTestViewer(t, []slack.Message{root}, nil)
+		req := httptest.NewRequest(http.MethodGet, "/archives/C1/canvas/comments", nil)
+		req.Host = "localhost"
+		rr := httptest.NewRecorder()
+
+		v.srv.Handler.ServeHTTP(rr, req)
+
+		body := rr.Body.String()
+		for _, want := range []string{
+			"<!DOCTYPE html>",
+			`class="container thread-open"`,
+			`id="channel-link-C1"`,
+			`id="tab-panel-canvas"`,
+			`id="tab-btn-canvas"`,
+			`aria-selected="true"`,
+			`sandbox="allow-same-origin"`,
+			"context from the canvas",
+		} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("direct response missing %q: %q", want, body)
+			}
+		}
+	})
+
+	t.Run("empty archive state", func(t *testing.T) {
+		v := newCanvasCommentsTestViewer(t, nil, nil)
+		req := httptest.NewRequest(http.MethodGet, "/archives/C1/canvas/comments", nil)
+		req.Host = "localhost"
+		rr := httptest.NewRecorder()
+
+		v.srv.Handler.ServeHTTP(rr, req)
+
+		if !strings.Contains(rr.Body.String(), "No canvas comments were archived.") {
+			t.Fatalf("response should show empty state: %q", rr.Body.String())
+		}
+	})
+
+	t.Run("unsupported source state", func(t *testing.T) {
+		src := newViewerRouteSource()
+		src.wi = &slack.AuthTestResponse{}
+		v, err := New(t.Context(), "", src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodGet, "/archives/C1/canvas/comments", nil)
+		req.Host = "localhost"
+		rr := httptest.NewRecorder()
+
+		v.srv.Handler.ServeHTTP(rr, req)
+
+		body := rr.Body.String()
+		if !strings.Contains(body, "Canvas comments are unavailable for this archive format.") ||
+			!strings.Contains(body, `disabled`) {
+			t.Fatalf("response should show unavailable state and disabled control: %q", body)
+		}
+	})
+}
+
+func TestCanvasCommentHandler(t *testing.T) {
+	const threadTS = "1720000000.000001"
+	root := slack.Message{Msg: slack.Msg{
+		Timestamp:       threadTS,
+		ThreadTimestamp: threadTS,
+		ReplyCount:      1,
+		User:            "U1",
+		Text:            "canvas discussion root",
+	}}
+	reply := slack.Message{Msg: slack.Msg{
+		Timestamp:       "1720000001.000001",
+		ThreadTimestamp: threadTS,
+		User:            "U1",
+		Text:            "canvas discussion reply",
+	}}
+	threads := map[string][]slack.Message{threadTS: {root, reply}}
+
+	t.Run("HTMX detail partial", func(t *testing.T) {
+		v := newCanvasCommentsTestViewer(t, []slack.Message{root}, threads)
+		req := httptest.NewRequest(http.MethodGet, "/archives/C1/canvas/comments/"+threadTS, nil)
+		req.Host = "localhost"
+		req.Header.Set("HX-Request", "true")
+		rr := httptest.NewRecorder()
+
+		v.srv.Handler.ServeHTTP(rr, req)
+
+		body := rr.Body.String()
+		if strings.Contains(body, "<!DOCTYPE html>") ||
+			!strings.Contains(body, "canvas discussion root") ||
+			!strings.Contains(body, "canvas discussion reply") ||
+			!strings.Contains(body, "Back to comments") {
+			t.Fatalf("unexpected HTMX detail response: %q", body)
+		}
+	})
+
+	t.Run("direct detail is deep-link safe", func(t *testing.T) {
+		v := newCanvasCommentsTestViewer(t, []slack.Message{root}, threads)
+		req := httptest.NewRequest(http.MethodGet, "/archives/C1/canvas/comments/"+threadTS, nil)
+		req.Host = "localhost"
+		rr := httptest.NewRecorder()
+
+		v.srv.Handler.ServeHTTP(rr, req)
+
+		body := rr.Body.String()
+		for _, want := range []string{
+			"<!DOCTYPE html>",
+			`class="container thread-open"`,
+			`id="tab-panel-canvas"`,
+			`sandbox="allow-same-origin"`,
+			"canvas discussion root",
+			"canvas discussion reply",
+			`href="/archives/C1/canvas/comments"`,
+			`href="/archives/C1/canvas"`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("direct detail missing %q: %q", want, body)
+			}
+		}
+	})
+
+	t.Run("rejects invalid timestamp", func(t *testing.T) {
+		v := newCanvasCommentsTestViewer(t, []slack.Message{root}, threads)
+		req := httptest.NewRequest(http.MethodGet, "/archives/C1/canvas/comments/~bad", nil)
+		req.Host = "localhost"
+		rr := httptest.NewRecorder()
+
+		v.srv.Handler.ServeHTTP(rr, req)
+
+		if rr.Code != http.StatusNotFound {
+			t.Fatalf("status = %d, want %d", rr.Code, http.StatusNotFound)
+		}
+	})
+}
+
 func TestCanvasContentHandler_ServesCanvasHTML(t *testing.T) {
 	v := newHandlerTestViewer(newViewerRouteSource())
 	req := httptest.NewRequest(http.MethodGet, "/archives/C1/canvas/content", nil)
@@ -357,68 +590,179 @@ func TestCanvasContentHandler_DegradesGracefullyWithoutFileByID(t *testing.T) {
 	}
 }
 
-func TestFileHandler_ServesDownloadedFile(t *testing.T) {
-	v := newHandlerTestViewer(newViewerRouteSource())
-	req := httptest.NewRequest(http.MethodGet, "/slackdump/file/F1/hello.txt", nil)
-	req.SetPathValue("id", "F1")
-	req.SetPathValue("filename", "hello.txt")
-	rr := httptest.NewRecorder()
-
-	v.fileHandler(rr, req)
-
-	if rr.Code != http.StatusOK {
-		t.Fatalf("fileHandler() status = %d, want %d", rr.Code, http.StatusOK)
+func TestViewer_fileHandler(t *testing.T) {
+	tests := []struct {
+		name       string
+		id         string
+		filename   string
+		wantStatus int
+		wantBody   string
+	}{
+		{"serves downloaded file", "F1", "hello.txt", http.StatusOK, "hello"},
+		{"serves name with double dot", "F2", "release..notes.txt", http.StatusOK, "notes"},
+		{"serves name with leading tilde", "F3", "~draft.docx", http.StatusOK, "draft"},
+		{"rejects parent traversal in filename", "F1", "../hello.txt", http.StatusNotFound, ""},
+		{"rejects dot-dot filename", "F1", "..", http.StatusNotFound, ""},
+		{"rejects separator in filename", "F1", "x/hello.txt", http.StatusNotFound, ""},
+		{"rejects traversal in id", "F1-..", "hello.txt", http.StatusNotFound, ""},
+		{"missing file", "F1", "missing.txt", http.StatusNotFound, ""},
 	}
-	if got := rr.Header().Get("Content-Type"); got != "application/octet-stream" {
-		t.Fatalf("fileHandler() content type = %q", got)
-	}
-	if rr.Body.String() != "hello" {
-		t.Fatalf("fileHandler() body = %q, want %q", rr.Body.String(), "hello")
-	}
-}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newHandlerTestViewer(newViewerRouteSource())
+			req := httptest.NewRequest(http.MethodGet, "/slackdump/file/x/y", nil)
+			req.SetPathValue("id", tt.id)
+			req.SetPathValue("filename", tt.filename)
+			rr := httptest.NewRecorder()
 
-func TestFileHandler_RejectsInvalidPath(t *testing.T) {
-	v := newHandlerTestViewer(newViewerRouteSource())
-	req := httptest.NewRequest(http.MethodGet, "/slackdump/file/F1/../hello.txt", nil)
-	req.SetPathValue("id", "F1")
-	req.SetPathValue("filename", "../hello.txt")
-	rr := httptest.NewRecorder()
+			v.fileHandler(rr, req)
 
-	v.fileHandler(rr, req)
-
-	if rr.Code != http.StatusNotFound {
-		t.Fatalf("fileHandler() status = %d, want %d", rr.Code, http.StatusNotFound)
-	}
-}
-
-func TestFileHandler_ReturnsNotFoundForMissingFile(t *testing.T) {
-	v := newHandlerTestViewer(newViewerRouteSource())
-	req := httptest.NewRequest(http.MethodGet, "/slackdump/file/F1/missing.txt", nil)
-	req.SetPathValue("id", "F1")
-	req.SetPathValue("filename", "missing.txt")
-	rr := httptest.NewRecorder()
-
-	v.fileHandler(rr, req)
-
-	if rr.Code != http.StatusNotFound {
-		t.Fatalf("fileHandler() status = %d, want %d", rr.Code, http.StatusNotFound)
+			if rr.Code != tt.wantStatus {
+				t.Fatalf("fileHandler() status = %d, want %d", rr.Code, tt.wantStatus)
+			}
+			if tt.wantStatus != http.StatusOK {
+				return
+			}
+			if got := rr.Header().Get("Content-Type"); got != "application/octet-stream" {
+				t.Errorf("fileHandler() content type = %q", got)
+			}
+			if rr.Body.String() != tt.wantBody {
+				t.Errorf("fileHandler() body = %q, want %q", rr.Body.String(), tt.wantBody)
+			}
+		})
 	}
 }
 
-func TestRenderCanvasContent_MissingCanvasReturnsNotExist(t *testing.T) {
-	v := newHandlerTestViewer(&aliasSourceStub{
-		chs: []slack.Channel{{
-			GroupConversation: slack.GroupConversation{
-				Name:         "general",
-				Conversation: slack.Conversation{ID: "C1"},
-			},
-			IsChannel: true,
-		}},
-		files: source.NoStorage{},
+func TestViewer_RenderCanvasContent(t *testing.T) {
+	t.Run("sanitized document includes CSP", func(t *testing.T) {
+		v := newHandlerTestViewer(newViewerRouteSource())
+		w := httptest.NewRecorder()
+
+		if err := v.RenderCanvasContent(t.Context(), "C1", w); err != nil {
+			t.Fatalf("RenderCanvasContent() error = %v", err)
+		}
+		body := w.Body.String()
+		if !strings.HasPrefix(body, "<!DOCTYPE html>") {
+			t.Fatalf("RenderCanvasContent() should return a complete document, got %q", body)
+		}
+		if !strings.Contains(body, `http-equiv="Content-Security-Policy"`) {
+			t.Fatalf("RenderCanvasContent() should include a CSP meta tag, got %q", body)
+		}
 	})
 
-	err := v.RenderCanvasContent(t.Context(), "C1", httptest.NewRecorder())
-	if !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("RenderCanvasContent() error = %v, want fs.ErrNotExist", err)
+	t.Run("missing canvas returns not exist", func(t *testing.T) {
+		v := newHandlerTestViewer(&aliasSourceStub{
+			chs: []slack.Channel{{
+				GroupConversation: slack.GroupConversation{
+					Name:         "general",
+					Conversation: slack.Conversation{ID: "C1"},
+				},
+				IsChannel: true,
+			}},
+			files: source.NoStorage{},
+		})
+
+		err := v.RenderCanvasContent(t.Context(), "C1", httptest.NewRecorder())
+		if !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("RenderCanvasContent() error = %v, want fs.ErrNotExist", err)
+		}
+	})
+}
+
+func TestViewer_newFileHandler(t *testing.T) {
+	tests := []struct {
+		name       string
+		path       string
+		wantCalled bool
+		wantID     string
+		wantCode   int
+	}{
+		{"valid channel", "/archives/C1", true, "C1", http.StatusOK},
+		{"valid thread file id", "/archives/C1-1710000000.000001", true, "C1-1710000000.000001", http.StatusOK},
+		{"encoded slash traversal", "/archives/C1-..%2F..%2F..%2Fpriv%2FC1", false, "", http.StatusNotFound},
+		{"encoded dot-dot only", "/archives/..%2Fpriv", false, "", http.StatusNotFound},
+		{"encoded backslash", "/archives/C1%5C..%5Cx", false, "", http.StatusNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				called bool
+				gotID  string
+			)
+			v := &Viewer{}
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /archives/{id}", v.newFileHandler(func(w http.ResponseWriter, r *http.Request, id string) {
+				called = true
+				gotID = id
+			}))
+			req := httptest.NewRequest(http.MethodGet, tt.path, nil)
+			rr := httptest.NewRecorder()
+
+			mux.ServeHTTP(rr, req)
+
+			if called != tt.wantCalled {
+				t.Fatalf("inner handler called = %v, want %v", called, tt.wantCalled)
+			}
+			if gotID != tt.wantID {
+				t.Errorf("id = %q, want %q", gotID, tt.wantID)
+			}
+			if rr.Code != tt.wantCode {
+				t.Errorf("status = %d, want %d", rr.Code, tt.wantCode)
+			}
+		})
+	}
+}
+
+func TestViewer_postRedirectHandler(t *testing.T) {
+	tests := []struct {
+		name         string
+		ts           string
+		query        string
+		wantLocation string
+	}{
+		{
+			name:         "channel message",
+			ts:           "p1710063528879959",
+			wantLocation: "/archives/C1#1710063528.879959",
+		},
+		{
+			name:         "thread message",
+			ts:           "p1738580940349469",
+			query:        "?thread_ts=1737716342.919259",
+			wantLocation: "/archives/C1/1737716342.919259#1738580940.349469",
+		},
+		{
+			name:         "malicious thread_ts",
+			ts:           "p1738580940349469",
+			query:        "?thread_ts=//evil.com",
+			wantLocation: "/archives/C1",
+		},
+		{
+			name:         "invalid ts",
+			ts:           "~x",
+			wantLocation: "/archives/C1",
+		},
+		{
+			name:         "short message id does not panic",
+			ts:           "p123",
+			wantLocation: "/archives/C1",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newHandlerTestViewer(newViewerRouteSource())
+			req := httptest.NewRequest(http.MethodGet, "/archives/C1/"+tt.ts+tt.query, nil)
+			req.SetPathValue("ts", tt.ts)
+			rr := httptest.NewRecorder()
+
+			v.postRedirectHandler(rr, req, "C1")
+
+			if rr.Code != http.StatusSeeOther {
+				t.Fatalf("postRedirectHandler() status = %d, want %d", rr.Code, http.StatusSeeOther)
+			}
+			if got := rr.Header().Get("Location"); got != tt.wantLocation {
+				t.Errorf("postRedirectHandler() Location = %q, want %q", got, tt.wantLocation)
+			}
+		})
 	}
 }

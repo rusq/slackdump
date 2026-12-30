@@ -37,17 +37,19 @@ import (
 // Stream is used to fetch conversations from Slack.  It is safe for concurrent
 // use.
 type Stream struct {
-	oldest, latest time.Time
-	client         client.Slack
-	limits         rateLimits
-	chanCache      *chanCache
-	userCache      *userCache
-	fastSearch     bool
-	inclusive      bool
-	failChnlNotFnd bool // if true, will fail if channel not found
-	resultFn       []func(sr Result) error
-	skipThread     func(ctx context.Context, channelID, threadTS string, replyCount int) bool
-	edge           *edge.Client // optional, required only for SavedItems
+	oldest, latest          time.Time
+	client                  client.Slack
+	limits                  rateLimits
+	chanCache               *chanCache
+	userCache               *userCache
+	fastSearch              bool
+	inclusive               bool
+	failChnlNotFnd          bool // if true, will fail if channel not found
+	resultFn                []func(sr Result) error
+	skipThread              func(ctx context.Context, channelID, threadTS string, replyCount int) bool
+	skipCanvasThread        func(ctx context.Context, channelID, threadTS string, replyCount int) bool
+	includeOlderCanvasRoots bool
+	edge                    *edge.Client // optional, required only for SavedItems
 }
 
 // ResultType helps to identify the type of the result, so that the callback
@@ -63,9 +65,11 @@ const (
 	RTChannelInfo
 	RTChannelUsers
 	RTSearch
+	RTCanvasThread // Result for a completed canvas discussion
 )
 
-// Result is sent to the callback function for each channel or thread.
+// Result is sent to the callback for ordinary channel/thread pages and for
+// whole canvas-discussion completions. RTCanvasThread always has IsLast set.
 type Result struct {
 	Type        ResultType
 	ChannelID   string
@@ -103,6 +107,9 @@ func (r Result) String() string {
 type rateLimits struct {
 	channels    *rate.Limiter
 	threads     *rate.Limiter
+	members     *rate.Limiter // conversations.members (Tier 4)
+	files       *rate.Limiter // files.info (Tier 4)
+	canvas      *rate.Limiter // canvas thread roots (edge, undocumented)
 	users       *rate.Limiter
 	userinfo    *rate.Limiter
 	searchmsg   *rate.Limiter
@@ -114,6 +121,9 @@ func limits(l network.Limits) rateLimits {
 	return rateLimits{
 		channels:    network.NewLimiter(network.Tier3, l.Tier3.Burst, int(l.Tier3.Boost)),
 		threads:     network.NewLimiter(network.Tier3, l.Tier3.Burst, int(l.Tier3.Boost)),
+		members:     network.NewLimiter(network.Tier4, l.Tier4.Burst, int(l.Tier4.Boost)),
+		files:       network.NewLimiter(network.Tier4, l.Tier4.Burst, int(l.Tier4.Boost)),
+		canvas:      network.NewLimiter(network.Tier3, l.Tier3.Burst, int(l.Tier3.Boost)),
 		users:       network.NewLimiter(network.Tier2, l.Tier2.Burst, int(l.Tier2.Boost)),
 		userinfo:    network.NewLimiter(network.Tier4, l.Tier4.Burst, int(l.Tier4.Boost)),
 		searchmsg:   network.NewLimiter(network.Tier2, l.Tier2.Burst, int(l.Tier2.Boost)),
@@ -182,6 +192,25 @@ func OptSkipThreadFunc(fn func(ctx context.Context, channelID, threadTS string, 
 func OptEdgeClient(ecl *edge.Client) Option {
 	return func(cs *Stream) {
 		cs.edge = ecl
+	}
+}
+
+// OptSkipCanvasThreadFunc sets a predicate that is called for each canvas
+// discussion root before its replies are queued. If it returns true, the
+// discussion replies are skipped.
+func OptSkipCanvasThreadFunc(fn func(ctx context.Context, channelID, threadTS string, replyCount int) bool) Option {
+	return func(cs *Stream) {
+		cs.skipCanvasThread = fn
+	}
+}
+
+// OptIncludeOlderCanvasRoots includes canvas discussion roots older than the
+// configured lower time bound. Reply fetching still honours the configured
+// oldest and latest bounds. This is intended for resume operations, where an
+// older discussion may have received new replies.
+func OptIncludeOlderCanvasRoots() Option {
+	return func(cs *Stream) {
+		cs.includeOlderCanvasRoots = true
 	}
 }
 

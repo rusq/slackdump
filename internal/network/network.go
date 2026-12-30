@@ -24,6 +24,7 @@ import (
 	"net"
 	"net/http"
 	"runtime/trace"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -36,6 +37,10 @@ import (
 const (
 	defNumAttempts = 3
 )
+
+// retryableSlackCodes are Slack API error codes treated as transient under
+// the RetryReadOnly policy.
+var retryableSlackCodes = []string{"invalid_auth", "fatal_error", "internal_error", "service_unavailable"}
 
 var (
 	// maxAllowedWaitTime is the maximum time to wait for a transient error.
@@ -93,11 +98,20 @@ func (e *ErrRetryFailed) Is(target error) bool {
 	return ok
 }
 
+// RetryPolicy selects optional retry behavior.
+type RetryPolicy uint8
+
+// RetryReadOnly enables bounded retries of selected Slack API errors. Use only
+// for read-only operations, which are safe to repeat.
+const RetryReadOnly RetryPolicy = 1
+
 // WithRetry will run the callback function fn. If the function returns
 // slack.RateLimitedError, it will delay, and then call it again up to
 // maxAttempts times. It will return an error if it runs out of attempts.
-func WithRetry(ctx context.Context, lim *rate.Limiter, maxAttempts int, fn func(ctx context.Context) error) error {
-	var ok bool
+//
+// With the read-only policy enabled, invalid_auth, fatal_error, internal_error,
+// and service_unavailable use the configured attempt limit and backoff.
+func WithRetry(ctx context.Context, lim *rate.Limiter, maxAttempts int, fn func(ctx context.Context) error, policies ...RetryPolicy) error {
 	if maxAttempts == 0 {
 		maxAttempts = defNumAttempts
 	}
@@ -116,14 +130,17 @@ func WithRetry(ctx context.Context, lim *rate.Limiter, maxAttempts int, fn func(
 
 		cbErr := fn(ctx)
 		if errors.Is(cbErr, ErrRetryPlease) {
-			// callback requested a retry
+			// callback requested a retry.  Keep an earlier real error, if
+			// any, but never report a nil one if every attempt asked for it.
+			if lastErr == nil {
+				lastErr = cbErr
+			}
 			lg.DebugContext(ctx, "retry requested", "attempt", attempt+1)
 			continue
 		}
 		if cbErr == nil {
 			// success
-			ok = true
-			break
+			return nil
 		}
 		lastErr = cbErr
 
@@ -136,13 +153,27 @@ func WithRetry(ctx context.Context, lim *rate.Limiter, maxAttempts int, fn func(
 			sce slack.StatusCodeError
 			ne  *net.OpError // read tcp error: see #234
 		)
+		var slackCode string
+		if slices.Contains(policies, RetryReadOnly) {
+			if value, ok := errors.AsType[slack.SlackErrorResponse](cbErr); ok {
+				slackCode = value.Err
+			}
+		}
 		switch {
+		case slices.Contains(retryableSlackCodes, slackCode):
+			delay := wait(attempt)
+			slog.WarnContext(ctx, "got retryable Slack API error, sleeping", "error", cbErr, "delay", delay.String())
+			tracelogf(ctx, "info", "got retryable Slack API error, sleeping %s (%s)", delay, cbErr)
+			if err := SleepCtx(ctx, delay); err != nil {
+				return err
+			}
+			continue
 		case errors.Is(cbErr, io.EOF) || errors.Is(cbErr, io.ErrUnexpectedEOF):
 			// EOF is a transient error
 			delay := wait(attempt)
 			slog.WarnContext(ctx, "got EOF, sleeping", "error", cbErr, "delay", delay.String())
 			tracelogf(ctx, "info", "got EOF, sleeping %s (%s)", delay, cbErr)
-			if err := sleepCtx(ctx, delay); err != nil {
+			if err := SleepCtx(ctx, delay); err != nil {
 				return err
 			}
 			slog.Debug("resuming after EOF")
@@ -150,7 +181,7 @@ func WithRetry(ctx context.Context, lim *rate.Limiter, maxAttempts int, fn func(
 		case errors.As(cbErr, &rle):
 			slog.InfoContext(ctx, "got rate limited, sleeping", "retry_after", rle.RetryAfter.String(), "error", cbErr)
 			tracelogf(ctx, "info", "got rate limited, sleeping %s (%s)", rle.RetryAfter, cbErr)
-			if err := sleepCtx(ctx, rle.RetryAfter); err != nil {
+			if err := SleepCtx(ctx, rle.RetryAfter); err != nil {
 				return err
 			}
 			slog.Info("resuming after rate limit")
@@ -161,7 +192,7 @@ func WithRetry(ctx context.Context, lim *rate.Limiter, maxAttempts int, fn func(
 				delay := wait(attempt)
 				slog.WarnContext(ctx, "got server error, sleeping", "status_code", sce.Code, "error", cbErr, "delay", delay.String())
 				tracelogf(ctx, "info", "got server error %d, sleeping %s (%s)", sce.Code, delay, cbErr)
-				if err := sleepCtx(ctx, delay); err != nil {
+				if err := SleepCtx(ctx, delay); err != nil {
 					return err
 				}
 				continue
@@ -172,7 +203,7 @@ func WithRetry(ctx context.Context, lim *rate.Limiter, maxAttempts int, fn func(
 				delay := netWait(attempt)
 				slog.WarnContext(ctx, "got network error, sleeping", "op", ne.Op, "error", cbErr, "delay", delay.String())
 				tracelogf(ctx, "info", "got network error %s on %q, sleeping %s", cbErr, ne.Op, delay)
-				if err := sleepCtx(ctx, delay); err != nil {
+				if err := SleepCtx(ctx, delay); err != nil {
 					return err
 				}
 				continue
@@ -181,13 +212,12 @@ func WithRetry(ctx context.Context, lim *rate.Limiter, maxAttempts int, fn func(
 
 		return fmt.Errorf("callback error: %w", cbErr)
 	}
-	if !ok {
-		return &ErrRetryFailed{Err: lastErr}
-	}
-	return nil
+	return &ErrRetryFailed{Err: lastErr}
 }
 
-func sleepCtx(ctx context.Context, d time.Duration) error {
+// SleepCtx waits for d, or until ctx is done, in which case it returns the
+// cause of the context cancellation.
+func SleepCtx(ctx context.Context, d time.Duration) error {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {

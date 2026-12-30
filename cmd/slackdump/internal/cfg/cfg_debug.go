@@ -18,7 +18,6 @@
 package cfg
 
 import (
-	"flag"
 	"os"
 )
 
@@ -28,7 +27,7 @@ var (
 	MEMProfile string
 )
 
-func setDevFlags(fs *flag.FlagSet, mask FlagMask) {
+func setDevFlags(fs baseFlagBinder, mask FlagMask) {
 	fs.StringVar(&CPUProfile, "cpuprofile", os.Getenv("CPU_PROFILE"), "write CPU profile to `file`")
 	fs.StringVar(&MEMProfile, "memprofile", os.Getenv("MEM_PROFILE"), "write memory profile to `file`")
 }

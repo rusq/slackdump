@@ -34,6 +34,50 @@ steps:
    slackdump convert -format <your-format> slackdump_20241231_150405
    ```
 
+### Where each channel starts.
+
+Resume works out a start time for each channel from the archive itself, not
+from the date of the last run: it takes the newest message stored from that
+channel's history and subtracts `-lookback` (one week by default). With
+`-threads`, each stored thread starts the same way, from its newest stored
+reply. Messages at the start time itself are not fetched again.
+
+The start only moves forward when a channel gets new messages. A channel whose
+last message was on 15 October 2016 is fetched from 8 October 2016 on every
+run, so each run requests that week's messages again, along with the threads
+that start in it. On an archive with many dormant channels, this adds API
+calls and rate-limit waits to every run, and stores duplicate rows (see
+`-dedupe` below).
+
+`-time-from` does not change a stored start, even when it is later. It applies
+only to channels without one: channels found with `-refresh`, and channels
+named on the command line. Naming a channel replaces its stored start, so give
+the date with it if you need one, for example `C123,2024-01-01`. `-time-to`
+applies to all channels.
+
+To cut the cost of dormant channels, use `-skip-stale-channels` (see "Skipping
+stale entities" below), which skips them before any API call. A shorter
+`-lookback` reduces the window re-fetched for every channel, but edits to
+messages before the window, and new threads on them, are then missed.
+
+### Discovering new channels.
+
+Use `-refresh` to discover additional channels while resuming an existing
+archive. Add `-member-only` to skip newly discovered public channels that you
+have not joined:
+
+```plaintext
+slackdump resume -refresh -member-only <archive>
+```
+
+The membership filter applies to newly discovered channels. Channels already
+in the resume list are still processed, even if you are no longer a member.
+
+Exclusions still apply with `-refresh`.  If they remove every channel from the
+resume list, `-refresh` continues with the discovered channels minus the
+excluded ones; without `-refresh`, Slackdump stops with a "nothing to do"
+error.
+
 ### Deduplicating resume overlap.
 
 Resume uses a lookback window to avoid missing edits, replies, and other
@@ -45,8 +89,10 @@ channels, channel users, files, and now-empty chunks after a successful resume:
 slackdump resume -dedupe slackdump_20241231_150405
 ```
 
-Deduplication runs only after resume finishes successfully. To preview or run
-the same cleanup manually later, use `slackdump tools dedupe`.
+Deduplication runs only after resume finishes successfully. If it stops partway
+through a large archive, run `slackdump tools dedupe -execute <archive>` to
+continue from the last committed batch. Starting another backup can invalidate
+that checkpoint. To preview the remaining work, use `slackdump tools dedupe`.
 
 ### Skipping complete threads.
 
@@ -99,3 +145,5 @@ no-op before setting up a Slack API session.
 
 __NOTE__: Resume is in beta and may not work as expected. Please report any
 issues on GitHub.
+
+Use `-progress` to show channel and thread progress on stderr. The panel appears once fetching starts and is redrawn every `-progress-interval` (default `5s`; it must be positive). Log messages, including Slack rate-limit notices, print as usual above the panel; the per-item `stream` messages it replaces are logged at debug level. With `-log`, the file receives the full log as usual, and messages at info level and above also appear on the terminal. `-log` must point to a file other than stderr, and `-log-json` needs such a file, as the log cannot share the terminal with the panel. When stderr is not a terminal, only a final summary is written at the end of the run.

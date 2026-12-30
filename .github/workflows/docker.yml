@@ -1,4 +1,4 @@
-name: dickerhub
+name: dockerhub
 
 on:
     release:
@@ -13,10 +13,14 @@ on:
 # 2. https://github.com/docker/metadata-action?tab=readme-ov-file#typeraw
 # 3. 
 
+permissions:
+  contents: read
+
 jobs:
     push_to_dockerhub:
         name: Push image to dockerhub
-        runs-on: ubuntu-latest
+        if: github.repository == 'rusq/slackdump' && (github.event_name == 'push' || github.event_name == 'release')
+        runs-on: ubuntu-26.04
         steps:
             - name: Docker meta
               id: meta

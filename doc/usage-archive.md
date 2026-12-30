@@ -55,8 +55,13 @@ slackdump resume /backups/myworkspace
 ```
 
 Resume reads the existing database to determine where each channel left off and
-only fetches messages newer than the last recorded timestamp. This is far
-faster than re-archiving from scratch.
+fetches messages from the channel's newest archived message, minus a lookback
+window (`-lookback`, one week by default) that catches late edits and replies.
+This is far faster than re-archiving from scratch. A channel with no new
+messages is re-fetched from the same point on every run, and `-time-from`
+applies only to channels without a stored start (new channels found with
+`-refresh`, and channels named on the command line); see `slackdump help
+resume` for details and for `-skip-stale-channels`.
 
 See the [Troubleshooting](troubleshooting.md#resume--incremental-backups) page
 if resume hangs or is unexpectedly slow.
@@ -130,6 +135,19 @@ slackdump archive -files=false
 Downloaded files are placed in the `__uploads/` subdirectory of the output
 location. User avatars are not downloaded by default; enable with `-avatars`.
 
+## Canvas Discussions
+
+Slack keeps Canvas comment threads in hidden conversations that are not part of
+ordinary channel history. When you log in with a client token (`xoxc`, which
+browser and manual logins produce), `archive` and `resume` also fetch these
+comment threads, their replies, and attachments. `slackdump view` and
+`slackdump convert -f html` show them next to the Canvas. Other sessions
+archive normally, without Canvas discussions.
+
+If a Canvas cannot be read, for example because you were not granted viewing
+permission or it was deleted, Slackdump logs a warning with the reason and
+continues.
+
 ## Key Flags
 
 | Flag | Default | Description |
@@ -145,7 +163,7 @@ location. User avatars are not downloaded by default; enable with `-avatars`.
 | `-enterprise` | `false` | Enable Enterprise Grid mode |
 | `-v` | `false` | Verbose output |
 | `-y` | `false` | Answer yes to all prompts (non-interactive) |
-| `-limiter-boost` | (default) | Rate-limiter aggressiveness; try `0` on large workspaces |
+| `-api-config <file>` | Built-in limits | Override Slack API limits. Generate a starting file with `slackdump config new api.toml`. |
 
 Run `slackdump help archive` for the full flag list.
 
@@ -175,7 +193,7 @@ Key tables: `CHANNEL`, `MESSAGE`, `S_USER`, `FILE`, `SESSION`.
 ## Converting to Other Formats
 
 Once you have a SQLite archive you can convert it to a Slack-compatible export
-ZIP or the legacy chunk format:
+ZIP, dump format, or the chunk format:
 
 ```bash
 # Convert to standard Slack export ZIP (compatible with slack-export-viewer)
@@ -186,6 +204,17 @@ slackdump convert -f dump ./slackdump_20240101_000000/slackdump.sqlite
 ```
 
 See `slackdump help convert` for all format options.
+
+## Migrating from `-legacy` Chunk Archives
+
+The `-legacy` flag (chunk file storage) for `archive`, `dump` and `export` is
+deprecated and will be removed in v4.7.0.  Slackdump logs a warning when it is
+used.  For `dump` and `export`, just drop the flag: their output is the same.
+To convert an existing chunk archive to the SQLite format:
+
+```bash
+slackdump convert -f database -o ./slackdump_migrated ./old_chunk_archive
+```
 
 ## Viewing the Archive
 

@@ -16,14 +16,20 @@
 package chunk
 
 import (
+	"compress/gzip"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
 
 	"github.com/rusq/slack"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/rusq/slackdump/v4/internal/fixtures"
 	"github.com/rusq/slackdump/v4/internal/testutil"
@@ -176,5 +182,125 @@ func TestDirectory_Walk(t *testing.T) {
 			}
 			assert.ElementsMatch(t, tt.want, seen)
 		})
+	}
+}
+
+func TestDirectory_CanvasMessages(t *testing.T) {
+	root := slack.Message{Msg: slack.Msg{
+		Timestamp:       "1700000000.000001",
+		ThreadTimestamp: "1700000000.000001",
+		ReplyCount:      1,
+		Text:            "root",
+	}}
+	reply := slack.Message{Msg: slack.Msg{
+		Timestamp:       "1700000001.000001",
+		ThreadTimestamp: root.Timestamp,
+		Text:            "reply",
+	}}
+	rootWithoutReplies := slack.Message{Msg: slack.Msg{
+		Timestamp:       "1700000002.000001",
+		ThreadTimestamp: "1700000002.000001",
+		Text:            "root without replies",
+	}}
+	data := append(
+		testutil.MarshalJSON(t, Chunk{
+			Type:      CCanvasMessages,
+			ChannelID: "CCANVAS",
+			Messages:  []slack.Message{root, rootWithoutReplies},
+		}),
+		testutil.MarshalJSON(t, Chunk{
+			Type:      CCanvasThreadMessages,
+			ChannelID: "CCANVAS",
+			ThreadTS:  root.Timestamp,
+			Parent:    &root,
+			Messages:  []slack.Message{root, reply},
+		})...,
+	)
+	dir := testutil.PrepareTestDirectory(t, fstest.MapFS{
+		"CCANVAS.json.gz": &fstest.MapFile{Data: testutil.GZCompress(t, data)},
+	})
+	d, err := OpenDir(dir)
+	require.NoError(t, err)
+	defer d.Close()
+
+	roots, err := d.CanvasMessages(t.Context(), "CCANVAS")
+	require.NoError(t, err)
+	require.Len(t, roots, 2)
+	assert.Equal(t, "root", roots[0].Text)
+
+	thread, err := d.CanvasThreadMessages(t.Context(), "CCANVAS", root.Timestamp)
+	require.NoError(t, err)
+	require.Len(t, thread, 2)
+	assert.Equal(t, "reply", thread[1].Text)
+
+	thread, err = d.CanvasThreadMessages(t.Context(), "CCANVAS", rootWithoutReplies.Timestamp)
+	require.NoError(t, err)
+	require.Len(t, thread, 1)
+	assert.Equal(t, "root without replies", thread[0].Text)
+
+	messages, err := d.AllMessages(t.Context(), "CCANVAS")
+	require.NoError(t, err)
+	assert.Empty(t, messages)
+}
+
+func TestDirectory_Open(t *testing.T) {
+	// layout:
+	//   root/archive/C1.json.gz  - legitimate chunk file
+	//   root/priv/C1.json.gz     - file outside of the archive directory
+	root := t.TempDir()
+	archiveDir := filepath.Join(root, "archive")
+	privDir := filepath.Join(root, "priv")
+	for _, dir := range []string{archiveDir, privDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeChunk := func(t *testing.T, filename string) {
+		t.Helper()
+		f, err := os.Create(filename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		gz := gzip.NewWriter(f)
+		if err := json.NewEncoder(gz).Encode(TestPublicChannelInfo); err != nil {
+			t.Fatal(err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeChunk(t, filepath.Join(archiveDir, "C1"+ChunkExt))
+	writeChunk(t, filepath.Join(privDir, "C1"+ChunkExt))
+
+	tests := []struct {
+		name    string
+		id      FileID
+		wantErr bool
+	}{
+		{"valid file", "C1", false},
+		{"missing file", "C2", true},
+		{"dot-dot traversal", "../priv/C1", true},
+		{"advisory payload", "C1-../../../priv/C1", true},
+		{"absolute path", FileID(filepath.Join(privDir, "C1")), true},
+	}
+	for _, cache := range []bool{true, false} {
+		d, err := OpenDir(archiveDir, WithCache(cache))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { d.Close() })
+		for _, tt := range tests {
+			t.Run(fmt.Sprintf("%s/cache=%v", tt.name, cache), func(t *testing.T) {
+				f, err := d.Open(tt.id)
+				if tt.wantErr {
+					require.Error(t, err)
+					assert.ErrorIs(t, err, fs.ErrNotExist)
+					return
+				}
+				require.NoError(t, err)
+				f.Close()
+			})
+		}
 	}
 }

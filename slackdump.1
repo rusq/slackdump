@@ -11,13 +11,12 @@ or
 .Dq Ar yes
 ),
 ..
-
 .Dd $Mdocdate$
 .Dt SLACKDUMP 1
 .Os
 .Sh NAME
 .Nm slackdump
-.Nd archive Slack workspace contents locally.
+.Nd archive Slack workspace contents locally
 .Sh SYNOPSIS
 .Nm slackdump
 .Ar command Op Cm subcommand
@@ -28,7 +27,7 @@ The
 .Nm
 utility dumps Slack workspace contents.  Currently it supports the
 following Slack entities:
-.Bl -tag -compact -width messages -offset ident
+.Bl -tag -compact -width messages -offset indent
 .It Em messages
 Includes all messages in all channels, direct, and group messages.
 .It Em replies
@@ -37,7 +36,10 @@ Includes all message replies or, in other words — threads.
 Files are dumped along with messages they belong to.
 .It Em emojis
 Emojis are dumped along with their index which contains their names and aliases
-as a JSON file, in the "slow" mode -- includes the user ID of the uploader.
+as a JSON file.  With the
+.Fl full
+flag, the Edge API is used to fetch full emoji information, including the
+uploader.
 .It Em users
 Users includes full profile information without custom fields.
 .It Em channels
@@ -55,7 +57,7 @@ direct messages (private conversations between two users).
 Searches and saves messages and/or files from the workspace.
 .El
 .Pp
-If no command is given, on a dumb terminal, the 
+If no command is given, on a dumb terminal, the
 .Cm help
 command is assumed.  On an interactive terminal a list of options will
 be presented, allowing the user to enter an interactive mode (wizard),
@@ -64,17 +66,39 @@ display help, or exit.
 The following commands are supported (listed in alphabetical order):
 .Bl -tag -width workspace
 .It Cm archive
-Archive the workspace data in the Chunk format, that can be converted to
-other formats, such as Slack Export or Dump.
+Archive the workspace or individual conversations.  By default, the data is
+stored in an SQLite database
+.Pq Pa slackdump.sqlite
+inside the output directory; the
+.Fl legacy
+flag switches to the Chunk file format.  Archives can be converted to other
+formats, such as Slack Export or Dump, using the
+.Cm convert
+command, and can be continued with the
+.Cm resume
+command.
 .It Cm config Ar subcommand
 Allows to perform different operations on the API limits configuration
 files.
 .It Cm convert
-Convert between formats.
+Convert an archive to another format.  Supported output formats
+.Pq Fl f
+are
+.Ar chunk ,
+.Ar database ,
+.Ar dump ,
+.Ar export
+and
+.Ar html
+(static HTML, rendered with the built-in viewer).  For Slack Export output, the
+.Fl dm-mode
+flag selects single-user or multi-user direct message layout.
 .It Cm dump
 Dump selected channels or threads.
 .It Cm emoji
-Export Slack workspace emojis.
+Export Slack workspace emojis.  Use the
+.Fl full
+flag to fetch full emoji information, including the uploader.
 .It Cm export
 Export workspace contents.
 .It Cm format
@@ -91,18 +115,37 @@ command, run the following:
 .Bd -literal -offset indent
 .Nm Cm workspace Cm help Ar new
 .Ed
-.It Cm list
+.It Cm list Ar channels | users
 List channels or users in the desired format
-.Pq default output is text
+.Pq default output is text .
+.It Cm mcp
+Start a local Model Context Protocol (MCP) server that gives AI tools read-only
+access to an archive, export or dump.  If no archive is given, the client can
+load one with the
+.Ql load_source
+tool.  The server uses the stdio transport by default; use
+.Fl transport Ar http
+and
+.Fl listen Ar address
+for HTTP.  The
+.Fl new Ar layout
+flag scaffolds a project layout for an AI tool, one of
+.Ar opencode ,
+.Ar claude-code ,
+.Ar copilot
+or
+.Ar codex .
 .It Cm resume
 Resume the archive process from the last known point.  This command is useful
 when the archive process was interrupted and/or you want to continue from the
 point where it was stopped.  It currently supports only the database format.
 If you need to resume other formats, such as Slack Export or Dump, you can
-use
-.Nm Cm convert
-command to convert the source to database format and back.
-.It Cm search Ar subcommand
+use the
+.Nm Cm convert Fl f Ar database
+command to convert the source to database format and back.  Overlapping
+entities created by resume runs are removed with
+.Nm Cm tools Cm dedupe .
+.It Cm search Ar messages | files | all
 Search for messages, files, or both in the workspace and save the results in
 archive format.  The discovered files are saved to disk as well.
 .It Cm tools Ar subcommand
@@ -113,6 +156,11 @@ information.
 Display version information.
 .It Cm view
 Allows to view the exported data (archive, dump and export) in the browser.
+The viewer listens on
+.Ql 127.0.0.1:8080
+by default; see the
+.Fl listen
+flag.
 .It Cm wiz
 Starts up an interactive mode.
 .It Cm workspace
@@ -123,30 +171,32 @@ new workspace.
 .Sh FLAGS
 This section lists all available flags, availability of which depends on the
 command.  Listed in alphabetical order.
-.Bl -tag -width -base dir
+.Bl -tag -width Ds
 .It Fl api-config Ar path
 Use the specified API limits configuration TOML file (see the
 .Cm config
 command).
 .It Fl autologin-timeout Ar duration
 Headless autologin timeout, without the browser starting time, just the
-interaction time. The duration must be specified in the following format:
+interaction time.  The duration must be specified in the following format:
 .Dq XhYmZs ,
 for example,
 .Dq 1h20m32s
 would set the timeout to 1 hour, 20 minutes, 32 seconds.
-.Pp
-If the flag is not specified, Slackdump defaults to creating a zip file in the
-current directory using the following pattern:
-.Dq slackdump_YYYYMMDD_HHMISS.zip ,
-where
-.Dq YYYYMMDD_HHMISS
-is the current date and time.  For example:
-.Bd -literal -offset indent
-slackdump_20201231_235959.zip
-.Ed
+.It Fl avatars
+Enables downloading of user avatars.  Avatars are placed in the
+.Pa __avatars
+directory.
 .It Fl browser Ar firefox | chromium
-Specifies the browser to use for the authentication.  The default is Firefox.
+Specifies the browser to use for the legacy (Playwright) EZ-Login 3000
+authentication, see
+.Fl legacy-browser .
+The default is Firefox.
+.It Fl browser-timeout Ar duration
+Interactive browser login timeout.
+.It Fl bundled-browser
+Forces the use of the bundled Chromium for the interactive login, disabling
+the auto-detection of the system browser.
 .It Fl cache-dir Ar path
 Specifies the directory where the authentication information and user/channel
 cache is stored.  If the flag is not specified, the cache is stored in the
@@ -161,6 +211,18 @@ are collected from the visible messages, instead of fetching the whole set of
 users from the users API.  This is useful when the workspace has a lot of
 users.  This method also allows fetching information for external users.
 .It Fl cookie Ar cookie | cookie_file
+Specifies the
+.Dq d=
+cookie value, or a path to a
+.Pa cookie.txt
+file, for the token+cookie authentication.  See
+.Sx AUTHENTICATION .
+.It Fl custom-labels
+Requests labels for the user custom profile fields.  May result in requests
+being throttled hard.
+.It Fl enterprise
+Enables the Enterprise module.  Specify this flag if you are using Slack
+Enterprise Grid.
 .It Fl fail-hard=true|false
 If set to true, will fail hard on the following errors: "user not in channel",
 and "channel not found".  False by default.
@@ -168,20 +230,35 @@ and "channel not found".  False by default.
 Enables or disables attachment files downloading.  The default is enabled.  To
 disable downloading, use
 .Dq Fl files=false .
+.It Fl files-rec
+Includes file chunks in the chunk files.
+.It Fl legacy
+Uses Chunk files for data storage instead of the SQLite database.  Archives
+created in this mode can not be resumed.
+.It Fl legacy-browser
+Uses the legacy browser automation (Playwright) for EZ-Login 3000.
+.It Fl load-env
+Loads secrets from the environment, or from the
+.Pa .env ,
+.Pa .env.txt
+or
+.Pa secrets.txt
+file, see
+.Sx FILES .
 .It Fl log Ar path
 Specifies the log file path and or filename.  If the flag is not specified, the
 log is written to the error output (STDERR).
 .It Fl log-json=true|false
 Enables or disables JSON log format.  The default is disabled.
 .It Fl machine-id Ar value
-Allows to override the machine ID. To read how to use it to transfer the credentials
-between machine, run:
+Allows to override the machine ID.  To read how to use it to transfer the
+credentials between machines, run:
 .Bd -literal -offset indent
 .Nm Cm help Ar transfer
 .Ed
 .Pp
 See also
-.Fl no-encryption
+.Fl no-encryption .
 .It Fl member-only
 Specify this flag to export only conversations (channels) that the current user
 is part of.  Works only if the list of channels/threads is not explicitly
@@ -197,26 +274,41 @@ Disables caching of chunks for the
 .Cm convert
 command.  This may be useful on small archives.  For big archives caching is
 beneficial, as it allows to reduce the processing time.
+.It Fl no-user-cache
+Disables the user cache.
 .It Fl o Ar path
 Specifies the output directory or zip file where all data will be stored.
 If the path ends with
 .Dq .zip ,
 the data will be stored in the zip file, otherwise
 it will be stored in the directory.
+.Pp
+If the flag is not specified, Slackdump defaults to creating a zip file in the
+current directory using the following pattern:
+.Dq slackdump_YYYYMMDD_HHMISS.zip ,
+where
+.Dq YYYYMMDD_HHMISS
+is the current date and time.  For example:
+.Bd -literal -offset indent
+slackdump_20201231_235959.zip
+.Ed
 .It Fl only-new-users=true|false
 (resume command only) If set to true, inserts only new or updated users into
 the database on subsequent runs. Enabled by default.
 .It Fl resolve
-Enables caching of users for the subcommands of the
-.Cm list
+Resolves user IDs to names in the output of the
+.Cm list Cm channels
 command.
 .It Fl time-from Ar YYYY-MM-DDTHH:MI:SS | YYYY-MM-DD
-Allows to specify the start time.  The time is specified in the format
-.Dq YYYY-MM-DDTHH:MI:SS, or YYYY-MM-DD if only the date is needed.
-where
+Allows to specify the start time, in the UTC timezone.  The time is specified
+in the format
+.Dq YYYY-MM-DDTHH:MI:SS ,
+or
+.Dq YYYY-MM-DD
+if only the date is needed, where
 .Sq T
 is a literal character separating the date and time, for example
-.Dq 2020-12-311T23:59:59
+.Dq 2020-12-31T23:59:59 .
 .It Fl time-to Ar YYYY-MM-DDTHH:MI:SS | YYYY-MM-DD
 Allows to specify the end time.  See the
 .Fl time-from
@@ -228,12 +320,12 @@ with the manual authentication methods.
 Enables tracing and writes the trace to the specified file.
 .It Fl user-cache-retention Ar duration
 Specifies the duration for which the user cache is kept.  The default is
-.Dq 1h
-.Ns .
+.Dq 1h .
 The duration is specified in the format accepted by the Go time package.
 For example, to specify the duration of 1 hour 30 minutes and 55 seconds, use
-.Dq 1h30m55s
-.Ns .
+.Dq 1h30m55s .
+.It Fl user-agent Ar string
+Overrides the user agent string used by EZ-Login 3000.
 .It Fl v
 Enables verbose output, prints a lot of debugging information.
 .It Fl workspace Ar name
@@ -257,12 +349,11 @@ Authenticate in a new workspace using the
 command;
 .It
 Run
-.Cm archive
-,
+.Cm archive ,
 .Cm export
 or
-.Cm dump
-, depending on your requirements.  The
+.Cm dump ,
+depending on your requirements.  The
 .Dq archive
 format can be converted to
 .Dq export
@@ -272,6 +363,7 @@ formats using the
 .Cm convert
 command.
 .El
+.Pp
 See also:
 .Bd -literal -offset indent
 .Nm Cm help Ar quickstart
@@ -283,21 +375,20 @@ This is the default authentication mode, and so far is the most convenient one.
 It requires no additional configuration and works out of the box.  However, it
 is not supported on all systems:  it requires GUI and x64 architecture, and may
 require some additional steps on CentOS and other Redhat derived systems.
-
+.Pp
 If the automatic login does not work for some reason, you can try to use one of
 the manual login methods, described in the next section.
-
+.Pp
 This method works on Single-Sign-On enabled workspaces as well in most cases.
-
+.Pp
 For Google Authentication, you must use the "User Browser" login method to
 avoid bot detection algorithms.
-
 .Ss Manual login methods
 .Bl -tag -width token+cookie
 .It Em token
 This method requires Application
-.Pq xapp-
-, Bot
+.Pq xapp- ,
+Bot
 .Pq xoxb-
 or a Legacy
 .Pq xoxp-
@@ -306,27 +397,29 @@ Workspace Administration page.  See the
 .Lk https://api.slack.com/authentication/token-types "Slack documentation"
 for more details.
 .Pp
-.Sy Note:
+.Sy Note :
 You will not be able to access your DMs with the Application or Bot tokens, and
 Legacy tokens are deprecated.
 .It Em token+cookie
 This is the pair of the Client Token
 .Pq xoxc-
-and a 
+and a
 .Dq d=
 Browser Cookie
 .Pq xoxd=
 value that you can get from your browser manually following the instructions in
 the documentation.
 .It Em token+cookie file
-This is the same as above, but it requires the 
+This is the same as above, but it requires the
 .Dq cookie.txt
-file, exported from you Browser session in Mozilla format.  On Firefox, you could use
+file, exported from your browser session in Mozilla format.  On Firefox,
+you could use
 .Lk https://addons.mozilla.org/en-US/firefox/addon/cookies-txt/ "Cookies.txt"
 extension.
-.Sy Note:
-Some browser extensions may be unsafe and may expose your private data, so use them at
-your own risk.  The authors of this utility do not endorse any of the
+.Pp
+.Sy Note :
+Some browser extensions may be unsafe and may expose your private data, so
+use them at your own risk.  The authors of this utility do not endorse any of the
 extensions mentioned above.
 .El
 .Pp
@@ -335,42 +428,61 @@ If you desire to use
 and
 .Ev SLACK_COOKIE
 environment variables, use
-.Nm Cm workspace Cm import.
+.Nm Cm workspace Cm import .
 .Pp
-Read more on how to get the token and cookie from your logged-in browser 
+Read more on how to get the token and cookie from your logged-in browser
 session by running
 .Bd -literal -offset indent
 .Nm Cm help Ar login
-.Be
+.Ed
 .\" 
 .Sh TOOLS
-The following tools are available:
-.Bl -tag -width uninstall
-.It Em encrypt
+The following tools are available as subcommands of
+.Nm Cm tools :
+.Bl -tag -width redownload
+.It Cm cleanup
+remove data left by unfinished database archive sessions.  Operates on an
+archive directory containing
+.Pa slackdump.sqlite .
+.It Cm convertv1
+convert Slackdump v1.0.x output.
+.It Cm dedupe
+remove duplicate entities created by overlapping resume runs.
+.It Cm encrypt
 encrypt files for secure transmission, i.e. encrypting trace.out before
 posting it in Github Issues.
-.It Em eztest
+.It Cm eztest
 test the EZ-LOGIN 3000 method.
-.It Em hydrate
+.It Cm hydrate
 allows to "hydrate" the native Slack Exports with attachments.  It downloads
 attachments from Slack and creates a copy of the export with downloaded files.
-.It Em info
-show information about Slackdump environment
-.It Em obfuscate
+.It Cm info
+show information about Slackdump environment.
+.It Cm lookalive
+keep your Slack presence active.
+.It Cm merge
+merge archives from the same workspace into an existing database archive.
+.It Cm obfuscate
 obfuscate the sensitive data in Slackdump archive.  Works only on
 archive file format.
-.It Em redownload
+.It Cm record
+dump Slack data in the chunk record format.
+.It Cm redownload
 downloads any files that failed to download while running the archival process.
-.It Em uninstall
-uninstall Slackdump components or purge it from the system.
-.It Em thread
+.It Cm thread
 thread utility, used to create threads in the Slack workspace for tests.
+.It Cm uninstall
+uninstall Slackdump components or purge it from the system.
+.It Cm unzip
+unzip a zip file.
+.It Cm update
+update Slackdump to the latest version (experimental).
 .El
 .Sh ENVIRONMENT
 .Bl -tag -width TRACE_FILE
 .It Ev BASE_LOC
 Contains path to a directory or zip file where all data will be stored.  See
-.Fl base
+.Fl o
 flag for more details.
 .It Ev CACHE_DIR
 Contains path to a directory where cache files will be stored.  See flag
@@ -386,9 +498,13 @@ disables encryption for the cache and credentials files.  See
 flag for more details.
 .It Ev JSON_LOG
 .BOOL
-enables JSON log format.
+enables JSON log format.  See
+.Fl log-json
+flag.
 .It Ev LOG_FILE
-Contains path to a file where log output will be written.
+Contains path to a file where log output will be written.  See
+.Fl log
+flag.
 .It Ev MACHINE_ID_OVERRIDE
 Allows to override the Machine ID when opening or saving credentials and cache
 files.  See flag
@@ -406,36 +522,51 @@ values outside the supported range (up to a maximum of 65535 characters) are
 ignored and the default is used.
 .It Ev SLACK_COOKIE
 Contains Slack cookie (for token+cookie-based authentication).  See
-.Sx Authentication
-for more details.
+.Sx AUTHENTICATION
+and
+.Fl cookie
+flag for more details.
 .It Ev SLACK_TOKEN
 Contains Slack token (for token-based authentication).  See
-.Sx Authentication
-for more details.
+.Sx AUTHENTICATION
+and
+.Fl token
+flag for more details.
 .It Ev SLACK_WORKSPACE
 Allows to specify Slack workspace name (overrides currently selected
-workspace).  See 
-.Ar workspace
+workspace).  See
+.Fl workspace
+flag and
+.Cm workspace
 command for more details.
 .It Ev TRACE_FILE
-Contains path to a file where trace output will be written.
+Contains path to a file where trace output will be written.  See
+.Fl trace
+flag.
 .It Ev YES_MAN
 .BOOL
 answers "yes" to all questions asked by the program.  This is useful for
-scripts.
+scripts.  See
+.Fl y
+flag.
 .El
 .\" For sections 1, 6, 7, and 8 only.
 .Sh FILES
 .Bl -tag -width secrets.txt -compact
-.It Sy .env
-Contains environment variables that will be loaded during the startup.  These
-variables override the environment variables set in the environment.
-.It Sy .env.txt
+.It Pa .env
+Contains environment variables that will be loaded during the startup when the
+.Fl load-env
+flag is given.  These variables override the environment variables set in the
+environment.
+.It Pa .env.txt
 See
-.Em .env
-.It Sy secrets.txt
+.Pa .env .
+.It Pa secrets.txt
 See
-.Em .env
+.Pa .env .
+.It Pa slackdump.sqlite
+The SQLite database inside a database archive directory.
+.El
 .\" .Sh EXIT STATUS
 .\" For sections 1, 6, and 8 only.
 .Sh EXAMPLES
@@ -445,8 +576,7 @@ Getting help on a specific command:
 .Ed
 .Pp
 Authenticate in a new workspace
-.Lk https://myworkspace.slack.com
-:
+.Lk https://myworkspace.slack.com :
 .Bd -literal -offset indent
 .Nm Cm workspace Cm new Ar myworkspace
 .Ed
@@ -457,9 +587,24 @@ Run full workspace export:
 .Ed
 .Pp
 Run full workspace export with debug output:
-.Bd -offset indent
-DEBUG=1 
-.Nm Cm export
+.Bd -literal -offset indent
+DEBUG=1 slackdump export
+.Ed
+.Pp
+Archive the workspace and resume it later:
+.Bd -literal -offset indent
+.Nm Cm archive Fl o Ar my_archive
+.Nm Cm resume Ar my_archive
+.Ed
+.Pp
+Convert a database archive to static HTML:
+.Bd -literal -offset indent
+.Nm Cm convert Fl f Ar html Fl o Ar my_html Ar my_archive
+.Ed
+.Pp
+View an archive in the browser:
+.Bd -literal -offset indent
+.Nm Cm view Ar my_archive
 .Ed
 .\" .Sh DIAGNOSTICS
 .\" For sections 1, 4, 6, 7, 8, and 9 printf/stderr messages only.
@@ -471,13 +616,14 @@ DEBUG=1
 .Sh HISTORY
 Slackdump was created as a tool to dump private messages from Slack in 2018, and
 was released as an GPL-3 Open Source application to public in October 2021.
-
+.Pp
 Since v4 the License changed to AGPL-3.
 .Sh AUTHORS
 The
 .Nm
 was written by
-.An Lk https://github.com/rusq "@rusq"
+.An Rustam Gilyazov
+.Pq Lk https://github.com/rusq "@rusq"
 with the help of a number of contributors listed in CONTRIBUTORS.md.
 .\" .Sh CAVEATS
 .\" .Sh BUGS

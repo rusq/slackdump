@@ -25,7 +25,9 @@ import (
 	"github.com/rusq/slack"
 
 	"github.com/rusq/slackdump/v4/auth"
+	"github.com/rusq/slackdump/v4/downloader"
 	"github.com/rusq/slackdump/v4/internal/edge"
+	"github.com/rusq/slackdump/v4/internal/network"
 )
 
 //go:generate mockgen -destination mock_client/mock_client.go . Slack
@@ -50,21 +52,35 @@ type Slack interface {
 	GetUserProfileContext(ctx context.Context, params *slack.GetUserProfileParameters) (*slack.UserProfile, error)
 }
 
-// ErrOpNotSupported is returned by edge-only methods when the Client was not
-// initialised with an edge (enterprise) connection.
+// CanvasRootClient is an interface that Clients that support Canvas Thread
+// Root extraction implement.
+type CanvasRootClient interface {
+	// CanvasSupported should return true if the client supports extracting
+	// canvas threads.
+	CanvasSupported() bool
+	CanvasThreadRoots(context.Context, string) ([]slack.Message, error)
+}
+
+// ErrOpNotSupported is returned when a client lacks an optional Edge or
+// canvas capability.
 var ErrOpNotSupported = errors.New("client doesn't support this operation")
+
+// ErrSecureFileDownloadUnavailable is returned when a wrapped client has no
+// HTTP client whose redirect policy Slackdump controls.
+var ErrSecureFileDownloadUnavailable = errors.New("secure file download is unavailable")
 
 var _ Slack = (*Client)(nil)
 
-// Client wraps *slack.Client and, optionally, *edge.Client.  The edge client
-// is only present for enterprise workspaces.  All Slack interface methods are
-// promoted from the embedded *slack.Client; edge-aware methods override them
-// when c.edge is set.
+// Client wraps *slack.Client and, for xoxc sessions, a canvas-capable web
+// client. Enterprise workspaces also use that web client for conversation
+// overrides exposed through Edge.
 type Client struct {
 	*slack.Client              // always set; promotes all Slack API methods
 	edge          *edge.Client // nil for non-enterprise workspaces
+	canvas        *edge.Client // nil unless initialised with an xoxc token
 	wi            *slack.AuthTestResponse
 	hcl           *http.Client
+	token         string // used to build the secure file client on demand
 }
 
 // Wrap wraps a *slack.Client and returns a *Client that implements the Slack
@@ -105,9 +121,41 @@ func newSlackClient(ctx context.Context, prov auth.Provider) (*http.Client, *sla
 	return cl, scl, wi, nil
 }
 
-// New creates a new Client instance.  It checks if workspace provider is
-// valid, and checks if it's an enterprise workspace.  If it is, it creates an
-// edge client.
+// newFileClient creates a Slack client for file downloads only. It shares the
+// authenticated transport and cookie jar with hcl but rejects redirects to a
+// URL outside Slack hosts.
+func newFileClient(token string, hcl *http.Client) *slack.Client {
+	fileHTTPClient := *hcl
+	priorCheckRedirect := fileHTTPClient.CheckRedirect
+	fileHTTPClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if err := network.ValidateSlackRedirectURL(req.URL.String()); err != nil {
+			return err
+		}
+		if priorCheckRedirect != nil {
+			return priorCheckRedirect(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return slack.New(token, slack.OptionHTTPClient(&fileHTTPClient))
+}
+
+type secureFileGetter struct {
+	cl *slack.Client
+}
+
+func (g secureFileGetter) GetFileContext(ctx context.Context, downloadURL string, writer io.Writer) error {
+	if err := network.ValidateSlackFileURL(downloadURL); err != nil {
+		return err
+	}
+	return g.cl.GetFileContext(ctx, downloadURL, writer)
+}
+
+// New creates a Client and runs auth.test. Client-token sessions receive a
+// canvas-capable web client; Enterprise sessions additionally use it for
+// conversation API overrides.
 func New(ctx context.Context, prov auth.Provider, opts ...Option) (*Client, error) {
 	hcl, scl, wi, err := newSlackClient(ctx, prov)
 	if err != nil {
@@ -123,16 +171,30 @@ func New(ctx context.Context, prov auth.Provider, opts ...Option) (*Client, erro
 		Client: scl,
 		wi:     wi,
 		hcl:    hcl,
+		token:  prov.SlackToken(),
 	}
 
-	if (opt.enterprise || wi.EnterpriseID != "") && auth.IsClientToken(prov.SlackToken()) {
+	if auth.IsClientToken(prov.SlackToken()) {
 		ecl, err := edge.NewWithInfo(wi, prov)
 		if err != nil {
 			return nil, errors.Join(err, chttp.Close(hcl))
 		}
-		c.edge = ecl
+		c.canvas = ecl
+		if opt.enterprise || wi.EnterpriseID != "" {
+			c.edge = ecl
+		}
 	}
 	return c, nil
+}
+
+// SecureFileGetter returns a file getter for corrective redownloads. It
+// validates the initial URL and every redirect without changing normal Slack
+// file downloads used by dump, export, and archive operations.
+func (c *Client) SecureFileGetter() (downloader.GetFiler, error) {
+	if c.hcl == nil {
+		return nil, ErrSecureFileDownloadUnavailable
+	}
+	return secureFileGetter{cl: newFileClient(c.token, c.hcl)}, nil
 }
 
 // AuthTestContext returns the cached workspace information that was captured
@@ -163,7 +225,34 @@ func (c *Client) Close() error {
 	if c.edge != nil {
 		err = errors.Join(err, c.edge.Close())
 	}
+	if c.canvas != nil && c.canvas != c.edge {
+		err = errors.Join(err, c.canvas.Close())
+	}
 	return err
+}
+
+// CanvasSupported reports whether this client was initialised with the xoxc
+// client token required by Slack's canvas endpoints.
+func (c *Client) CanvasSupported() bool {
+	return c.canvas != nil
+}
+
+// CanvasThreadRoots returns complete Slack root messages for canvas comment
+// threads. Canvas APIs are deliberately unavailable to bot, app, and other
+// non-xoxc sessions.
+func (c *Client) CanvasThreadRoots(ctx context.Context, fileID string) ([]slack.Message, error) {
+	if c.canvas == nil {
+		return nil, ErrOpNotSupported
+	}
+	roots, err := c.canvas.CanvasThreadRoots(ctx, fileID)
+	if err != nil {
+		return nil, err
+	}
+	messages := make([]slack.Message, len(roots))
+	for i := range roots {
+		messages[i] = roots[i].Message
+	}
+	return messages, nil
 }
 
 // ---------------------------------------------------------------------------

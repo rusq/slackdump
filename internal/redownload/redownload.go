@@ -31,6 +31,7 @@ import (
 	"github.com/rusq/slack"
 
 	"github.com/rusq/slackdump/v4/internal/convert/transform/fileproc"
+	"github.com/rusq/slackdump/v4/internal/network"
 	"github.com/rusq/slackdump/v4/internal/primitive"
 	"github.com/rusq/slackdump/v4/internal/structures"
 	"github.com/rusq/slackdump/v4/processor"
@@ -217,6 +218,22 @@ func (r *Redownloader) processChannel(ctx context.Context, ch *slack.Channel, cb
 		return ret, err
 	}
 	for _, item := range items {
+		dlURL := item.f.URLPrivateDownload
+		if dlURL == "" {
+			r.lg.WarnContext(ctx, "skipping file with no download URL", "channel", item.ch.ID, "file_id", item.f.ID)
+			ret.NumNoURL++
+			continue
+		}
+		if network.IsLocalFileReference(dlURL) {
+			r.lg.WarnContext(ctx, "skipping file with a local-only download reference", "channel", item.ch.ID, "file_id", item.f.ID)
+			ret.NumLocal++
+			continue
+		}
+		if err := network.ValidateSlackFileURL(dlURL); err != nil {
+			r.lg.WarnContext(ctx, "skipping file with a blocked download URL", "channel", item.ch.ID, "file_id", item.f.ID, "reason", err)
+			ret.NumBlocked++
+			continue
+		}
 		if cb != nil {
 			if err := cb(&item); err != nil {
 				return ret, err

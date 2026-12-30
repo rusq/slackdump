@@ -23,15 +23,25 @@ import (
 
 // FileStats contains the file statistics.
 type FileStats struct {
-	NumFiles uint
-	NumBytes uint64
+	NumFiles   uint
+	NumBytes   uint64
+	NumBlocked uint
+	NumLocal   uint
+	NumNoURL   uint
 }
 
 func (fs *FileStats) add(other FileStats) {
 	fs.NumFiles += other.NumFiles
 	fs.NumBytes += other.NumBytes
+	fs.NumBlocked += other.NumBlocked
+	fs.NumLocal += other.NumLocal
+	fs.NumNoURL += other.NumNoURL
 }
 
 func (fs *FileStats) Attr() slog.Attr {
-	return slog.Group("file_stats", slog.Uint64("num_files", uint64(fs.NumFiles)), slog.String("total_bytes", humanize.Bytes(fs.NumBytes)))
+	return slog.Group(
+		"file_stats",
+		slog.Uint64("num_files", uint64(fs.NumFiles)),
+		slog.String("total_bytes", humanize.Bytes(fs.NumBytes)),
+	)
 }

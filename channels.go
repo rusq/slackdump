@@ -169,6 +169,7 @@ func (sd *Session) GetChannelMembers(ctx context.Context, channelID string) ([]s
 			uu, next, err = sd.client.GetUsersInConversationContext(ctx, &slack.GetUsersInConversationParameters{
 				ChannelID: channelID,
 				Cursor:    cursor,
+				Limit:     stream.MembersPageSize,
 			})
 			return err
 		}); err != nil {

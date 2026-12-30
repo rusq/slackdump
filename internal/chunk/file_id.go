@@ -16,10 +16,18 @@
 package chunk
 
 import (
+	"fmt"
+	"io/fs"
+	"path/filepath"
 	"strings"
 
 	"github.com/rusq/slackdump/v4/internal/structures"
 )
+
+// ErrInvalidFileID is returned when a FileID is not a single, local path
+// element.  It wraps [fs.ErrNotExist], so callers that treat missing files
+// gracefully will treat invalid IDs the same way.
+var ErrInvalidFileID = fmt.Errorf("invalid file id: %w", fs.ErrNotExist)
 
 // FileID is the ID of the file within the Directory (it's basically the file
 // name without an extension).
@@ -65,4 +73,15 @@ func (id FileID) SlackLink() structures.SlackLink {
 
 func (id FileID) String() string {
 	return string(id)
+}
+
+// Valid reports whether the file ID is safe to use as a file name within the
+// chunk directory, i.e. it is a single, local path element that cannot escape
+// the directory.
+func (id FileID) Valid() bool {
+	s := string(id)
+	if s == "" || strings.Contains(s, "..") || strings.ContainsAny(s, "/\\\x00") {
+		return false
+	}
+	return filepath.IsLocal(s)
 }

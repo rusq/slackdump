@@ -7,10 +7,11 @@ by providing their URLs or IDs on the command line or in the Wizard.
 
 The database is located in `slackdump.sqlite` in the output directory.
 
-Alternatively, you can use `-legacy` flag to archive into chunk file format, if
-you experience problems with the database.  Note, that `-legacy` flag is
-temporary for the transition period, and will be removed in v3.2.0.
-<!-- TODO: remove above paragraph once -legacy is deleted -->
+**Deprecated:** the `-legacy` flag, which archives into the chunk file format,
+will be removed in v4.7.0.  To migrate an existing chunk
+archive to the SQLite format, run:
+
+    slackdump convert -f database -o <output_dir> <chunk_dir>
 
 The benefits of using "Archive" over "Export" and "Dump" are:
 - it is faster, because it does not need to convert the data to export or dump
@@ -65,10 +66,11 @@ The database contains the following tables:
 There are also additional views, starting with `V_`, which are used by Slackdump
 during the archiving process, they should not be removed or modified.
 
-## Legacy Archive Contents
+## Legacy Archive Contents (deprecated)
 
-The archive behaves like the Slackdump export feature. A successful run
-output includes:
+This section applies only to archives created with the deprecated `-legacy`
+flag, which will be removed in v4.7.0.  The archive behaves like the Slackdump
+export feature. A successful run output includes:
 
 - **`channels.json.gz`**: A list of channels in the workspace (only for full
   archives).
@@ -99,3 +101,5 @@ or
 ```bash
 slackdump convert -f chunk ./slackdump_20211231_123456/slackdump.sqlite
 ```
+
+Use `-progress` to show channel and thread progress on stderr. The panel appears once fetching starts and is redrawn every `-progress-interval` (default `5s`; it must be positive). Log messages, including Slack rate-limit notices, print as usual above the panel; the per-item `stream` messages it replaces are logged at debug level. With `-log`, the file receives the full log as usual, and messages at info level and above also appear on the terminal. `-log` must point to a file other than stderr, and `-log-json` needs such a file, as the log cannot share the terminal with the panel. When stderr is not a terminal, only a final summary is written at the end of the run.

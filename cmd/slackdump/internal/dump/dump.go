@@ -96,6 +96,7 @@ func RunDump(ctx context.Context, _ *base.Command, args []string) error {
 	}
 
 	lg := cfg.Log
+	cfg.WarnLegacy(ctx, lg, "dump")
 
 	// initialize the list of entities to dump.
 	list, err := structures.NewEntityList(args)

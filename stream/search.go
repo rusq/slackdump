@@ -157,7 +157,7 @@ func (cs *Stream) SearchFiles(ctx context.Context, proc processor.FileSearcher, 
 			sm  *slack.SearchFiles
 			err error
 		)
-		if err := network.WithRetry(ctx, cs.limits.searchmsg, cs.limits.tier.Tier2.Retries, func(ctx context.Context) error {
+		if err := network.WithRetry(ctx, cs.limits.searchfiles, cs.limits.tier.Tier2.Retries, func(ctx context.Context) error {
 			sm, err = cs.client.SearchFilesContext(ctx, query, p)
 			return err
 		}); err != nil {

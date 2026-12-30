@@ -3,6 +3,8 @@ package repository
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/jmoiron/sqlx"
@@ -10,22 +12,18 @@ import (
 	"github.com/rusq/slackdump/v4/internal/chunk"
 )
 
-type DedupeCounts struct {
-	Messages     int64
-	Users        int64
-	Channels     int64
-	ChannelUsers int64
-	Files        int64
-	Chunks       int64
+type DedupeStats struct {
+	Messages       int64
+	CanvasMessages int64
+	Users          int64
+	Channels       int64
+	ChannelUsers   int64
+	Files          int64
+	Chunks         int64
 }
 
-type DedupeResult struct {
-	MessagesRemoved     int64
-	UsersRemoved        int64
-	ChannelsRemoved     int64
-	ChannelUsersRemoved int64
-	FilesRemoved        int64
-	ChunksRemoved       int64
+func (s DedupeStats) totalRows() int64 {
+	return s.Messages + s.CanvasMessages + s.Users + s.Channels + s.ChannelUsers + s.Files
 }
 
 type MessageDedupeMode string
@@ -54,8 +52,8 @@ func (m MessageDedupeMode) String() string {
 }
 
 type DedupeRepository interface {
-	Preview(ctx context.Context, db *sqlx.DB) (DedupeCounts, error)
-	Deduplicate(ctx context.Context, db *sqlx.DB) (DedupeResult, error)
+	Preview(ctx context.Context, db *sqlx.DB) (DedupeStats, error)
+	Deduplicate(ctx context.Context, db *sqlx.DB) (DedupeStats, error)
 }
 
 type DedupeOption func(*dedupeRepository)
@@ -68,6 +66,7 @@ func WithMessageDedupeMode(mode MessageDedupeMode) DedupeOption {
 
 type dedupeRepository struct {
 	messageMode MessageDedupeMode
+	batchRows   int
 }
 
 type dedupeMode int
@@ -77,8 +76,20 @@ const (
 	dedupeByKey
 )
 
+//go:generate go tool stringer -trimprefix ent -type entityType
+type entityType int8
+
+const (
+	entMessages entityType = iota
+	entCanvasMessages
+	entUsers
+	entChannels
+	entChannelUsers
+	entFiles
+)
+
 type dedupeEntity struct {
-	name       string
+	etype      entityType
 	table      string
 	keyColumns []string
 	chunkTypes []chunk.ChunkType
@@ -87,35 +98,42 @@ type dedupeEntity struct {
 
 var dedupeEntities = []dedupeEntity{
 	{
-		name:       "messages",
+		etype:      entMessages,
 		table:      "MESSAGE",
 		keyColumns: []string{"CHANNEL_ID", "ID"},
 		chunkTypes: []chunk.ChunkType{chunk.CMessages, chunk.CThreadMessages},
 		mode:       dedupeByData,
 	},
 	{
-		name:       "users",
+		etype:      entCanvasMessages,
+		table:      "MESSAGE",
+		keyColumns: []string{"CHANNEL_ID", "ID"},
+		chunkTypes: []chunk.ChunkType{chunk.CCanvasMessages, chunk.CCanvasThreadMessages},
+		mode:       dedupeByData,
+	},
+	{
+		etype:      entUsers,
 		table:      "S_USER",
 		keyColumns: []string{"ID"},
 		chunkTypes: []chunk.ChunkType{chunk.CUsers},
 		mode:       dedupeByData,
 	},
 	{
-		name:       "channels",
+		etype:      entChannels,
 		table:      "CHANNEL",
 		keyColumns: []string{"ID"},
 		chunkTypes: []chunk.ChunkType{chunk.CChannels, chunk.CChannelInfo},
 		mode:       dedupeByData,
 	},
 	{
-		name:       "channel users",
+		etype:      entChannelUsers,
 		table:      "CHANNEL_USER",
 		keyColumns: []string{"CHANNEL_ID", "USER_ID"},
 		chunkTypes: []chunk.ChunkType{chunk.CChannelUsers},
 		mode:       dedupeByKey,
 	},
 	{
-		name:       "files",
+		etype:      entFiles,
 		table:      "FILE",
 		keyColumns: []string{"ID", "CHANNEL_ID", "MESSAGE_ID", "THREAD_ID"},
 		chunkTypes: []chunk.ChunkType{chunk.CFiles},
@@ -135,91 +153,82 @@ func (r dedupeRepository) entities() []dedupeEntity {
 	entities := make([]dedupeEntity, len(dedupeEntities))
 	copy(entities, dedupeEntities)
 	for i := range entities {
-		if entities[i].name == "messages" && r.messageMode == MessageDedupeKey {
+		if (entities[i].etype == entMessages || entities[i].etype == entCanvasMessages) && r.messageMode == MessageDedupeKey {
 			entities[i].mode = dedupeByKey
 		}
 	}
 	return entities
 }
 
-func (r dedupeRepository) Preview(ctx context.Context, db *sqlx.DB) (DedupeCounts, error) {
-	var counts DedupeCounts
+func (r dedupeRepository) Preview(ctx context.Context, db *sqlx.DB) (DedupeStats, error) {
+	var counts DedupeStats
 	for _, entity := range r.entities() {
 		n, err := r.countDuplicates(ctx, db, entity)
 		if err != nil {
-			return DedupeCounts{}, fmt.Errorf("count duplicate %s: %w", entity.name, err)
+			return DedupeStats{}, fmt.Errorf("count duplicate %s: %w", entity.etype, err)
 		}
-		assignCount(&counts, entity.name, n)
+		counts.add(entity.etype, n)
 
 		chunks, err := r.prunableChunkIDs(ctx, db, entity)
 		if err != nil {
-			return DedupeCounts{}, fmt.Errorf("count prunable %s chunks: %w", entity.name, err)
+			return DedupeStats{}, fmt.Errorf("count prunable %s chunks: %w", entity.etype, err)
 		}
 		counts.Chunks += int64(len(chunks))
 	}
 	return counts, nil
 }
 
-func (r dedupeRepository) Deduplicate(ctx context.Context, db *sqlx.DB) (DedupeResult, error) {
-	tx, err := db.BeginTxx(ctx, nil)
+func (r dedupeRepository) Deduplicate(ctx context.Context, db *sqlx.DB) (DedupeStats, error) {
+	limit := r.batchRows
+	if limit == 0 {
+		limit = dedupeBatchRows
+	}
+	if r.messageMode != MessageDedupeKey {
+		r.messageMode = MessageDedupeExact
+	}
+
+	var owner string
+	for {
+		progress, err := r.deduplicateBatch(ctx, db, owner, limit)
+		if err != nil {
+			return DedupeStats{}, err
+		}
+		if progress.owner == "" {
+			return progress.stats, nil
+		}
+		owner = progress.owner
+	}
+}
+
+func (r dedupeRepository) deduplicateRange(ctx context.Context, tx *sqlx.Tx, entity dedupeEntity, bounds dedupeRange, stats *DedupeStats) error {
+	rowsRemoved, touchedChunks, err := deleteDuplicates(ctx, tx, entity, bounds)
 	if err != nil {
-		return DedupeResult{}, fmt.Errorf("begin transaction: %w", err)
+		return fmt.Errorf("delete duplicate %s: %w", entity.etype, err)
 	}
-	defer tx.Rollback()
+	stats.add(entity.etype, rowsRemoved)
 
-	var result DedupeResult
-	for _, entity := range r.entities() {
-		chunkIDs, err := r.prunableChunkIDs(ctx, tx, entity)
-		if err != nil {
-			return DedupeResult{}, fmt.Errorf("query prunable %s chunks: %w", entity.name, err)
-		}
-
-		rowsRemoved, err := deleteDuplicates(ctx, tx, entity)
-		if err != nil {
-			return DedupeResult{}, fmt.Errorf("delete duplicate %s: %w", entity.name, err)
-		}
-		assignRemoved(&result, entity.name, rowsRemoved)
-
-		chunksRemoved, err := deleteChunksByID(ctx, tx, chunkIDs, entity.chunkTypes)
-		if err != nil {
-			return DedupeResult{}, fmt.Errorf("delete prunable %s chunks: %w", entity.name, err)
-		}
-		result.ChunksRemoved += chunksRemoved
+	chunksRemoved, err := pruneTouchedChunks(ctx, tx, entity, touchedChunks)
+	if err != nil {
+		return fmt.Errorf("delete prunable %s chunks: %w", entity.etype, err)
 	}
-
-	if err := tx.Commit(); err != nil {
-		return DedupeResult{}, fmt.Errorf("commit: %w", err)
-	}
-	return result, nil
+	stats.Chunks += chunksRemoved
+	return nil
 }
 
-func assignCount(counts *DedupeCounts, entityName string, n int64) {
-	switch entityName {
-	case "messages":
-		counts.Messages = n
-	case "users":
-		counts.Users = n
-	case "channels":
-		counts.Channels = n
-	case "channel users":
-		counts.ChannelUsers = n
-	case "files":
-		counts.Files = n
-	}
-}
-
-func assignRemoved(result *DedupeResult, entityName string, n int64) {
-	switch entityName {
-	case "messages":
-		result.MessagesRemoved = n
-	case "users":
-		result.UsersRemoved = n
-	case "channels":
-		result.ChannelsRemoved = n
-	case "channel users":
-		result.ChannelUsersRemoved = n
-	case "files":
-		result.FilesRemoved = n
+func (s *DedupeStats) add(entType entityType, n int64) {
+	switch entType {
+	case entMessages:
+		s.Messages += n
+	case entCanvasMessages:
+		s.CanvasMessages += n
+	case entUsers:
+		s.Users += n
+	case entChannels:
+		s.Channels += n
+	case entChannelUsers:
+		s.ChannelUsers += n
+	case entFiles:
+		s.Files += n
 	}
 }
 
@@ -243,8 +252,7 @@ func (r dedupeRepository) countDuplicates(ctx context.Context, db sqlx.QueryerCo
 
 func (r dedupeRepository) prunableChunkIDs(ctx context.Context, db sqlx.QueryerContext, entity dedupeEntity) ([]int64, error) {
 	stmt := withDuplicateRows(entity, buildPrunableChunksSelect(entity))
-	args := append(chunkTypeArgs(entity.chunkTypes), chunkTypeArgs(entity.chunkTypes)...)
-	rows, err := queryxContext(ctx, db, stmt, args...)
+	rows, err := queryxContext(ctx, db, stmt, chunkTypeArgs(entity.chunkTypes)...)
 	if err != nil {
 		return nil, err
 	}
@@ -254,27 +262,39 @@ func (r dedupeRepository) prunableChunkIDs(ctx context.Context, db sqlx.QueryerC
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan prunable %s chunk: %w", entity.name, err)
+			return nil, fmt.Errorf("scan prunable %s chunk: %w", entity.etype, err)
 		}
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
 }
 
-func deleteDuplicates(ctx context.Context, tx *sqlx.Tx, entity dedupeEntity) (int64, error) {
-	stmt := withDuplicateRows(entity, buildDeleteDuplicatesStmt(entity))
-	result, err := tx.ExecContext(ctx, tx.Rebind(stmt), chunkTypeArgs(entity.chunkTypes)...)
+func deleteDuplicates(ctx context.Context, tx *sqlx.Tx, entity dedupeEntity, bounds dedupeRange) (int64, []int64, error) {
+	stmt := buildDeleteDuplicatesStmt(entity, bounds)
+	args := bounds.appendArgs(chunkTypeArgs(entity.chunkTypes))
+	rows, err := queryxContext(ctx, tx, stmt, args...)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("duplicate %s rows affected: %w", entity.name, err)
+	defer rows.Close()
+
+	var removed int64
+	touched := make(map[int64]struct{})
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return 0, nil, fmt.Errorf("scan removed %s chunk: %w", entity.etype, err)
+		}
+		touched[id] = struct{}{}
+		removed++
 	}
-	return affected, nil
+	if err := rows.Err(); err != nil {
+		return 0, nil, err
+	}
+	return removed, slices.Sorted(maps.Keys(touched)), nil
 }
 
-func deleteChunksByID(ctx context.Context, tx *sqlx.Tx, ids []int64, chunkTypes []chunk.ChunkType) (int64, error) {
+func pruneTouchedChunks(ctx context.Context, tx *sqlx.Tx, entity dedupeEntity, ids []int64) (int64, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
@@ -282,8 +302,8 @@ func deleteChunksByID(ctx context.Context, tx *sqlx.Tx, ids []int64, chunkTypes 
 	// batchSize limits the number of chunk IDs per DELETE statement to stay
 	// within SQLite's SQLITE_MAX_VARIABLE_NUMBER limit.
 	const batchSize = 10000
-	typeArgs := chunkTypeArgs(chunkTypes)
-	typePlaceholders := strings.Join(placeholders(chunkTypes), ",")
+	typeArgs := chunkTypeArgs(entity.chunkTypes)
+	typePlaceholders := strings.Join(placeholders(entity.chunkTypes), ",")
 
 	var totalAffected int64
 	for start := 0; start < len(ids); start += batchSize {
@@ -295,7 +315,9 @@ func deleteChunksByID(ctx context.Context, tx *sqlx.Tx, ids []int64, chunkTypes 
 		buf.WriteString(strings.Join(placeholders(batch), ","))
 		buf.WriteString(") AND TYPE_ID IN (")
 		buf.WriteString(typePlaceholders)
-		buf.WriteString(")")
+		// Probe every remaining key in the touched chunk, including keys
+		// outside this range. Pre-existing empty chunks are never touched.
+		fmt.Fprintf(&buf, ") AND NOT EXISTS (SELECT 1 FROM %[1]s INDEXED BY %[1]s_CHUNK_ID_IDX WHERE CHUNK_ID = CHUNK.ID)", entity.table)
 
 		args := make([]any, 0, len(batch)+len(typeArgs))
 		for _, id := range batch {
@@ -318,8 +340,7 @@ func deleteChunksByID(ctx context.Context, tx *sqlx.Tx, ids []int64, chunkTypes 
 
 func buildPrunableChunksSelect(entity dedupeEntity) string {
 	var buf strings.Builder
-	buf.WriteString("SELECT C.ID\n")
-	buf.WriteString("FROM CHUNK C\n")
+	buf.WriteString("SELECT C.ID\nFROM eligible_chunks C\n")
 	buf.WriteString("LEFT JOIN ")
 	buf.WriteString(entity.table)
 	buf.WriteString(" T ON T.CHUNK_ID = C.ID\n")
@@ -328,56 +349,73 @@ func buildPrunableChunksSelect(entity dedupeEntity) string {
 		buf.WriteString(" AND ")
 		buf.WriteString(joinOnColumns("D", "T", entity.keyColumns))
 	}
-	buf.WriteString("\nWHERE C.TYPE_ID IN (")
-	buf.WriteString(strings.Join(placeholders(entity.chunkTypes), ","))
-	buf.WriteString(")\nGROUP BY C.ID\nHAVING COUNT(T.CHUNK_ID) > 0 AND COUNT(T.CHUNK_ID) = COUNT(D.CHUNK_ID)")
+	buf.WriteString("\nGROUP BY C.ID\nHAVING COUNT(T.CHUNK_ID) > 0 AND COUNT(T.CHUNK_ID) = COUNT(D.CHUNK_ID)")
 	return buf.String()
 }
 
-func buildDeleteDuplicatesStmt(entity dedupeEntity) string {
-	var buf strings.Builder
-	buf.WriteString("DELETE FROM ")
-	buf.WriteString(entity.table)
-	buf.WriteString(" AS T\nWHERE EXISTS (\nSELECT 1 FROM duplicates D WHERE D.CHUNK_ID = T.CHUNK_ID")
-	if len(entity.keyColumns) > 0 {
-		buf.WriteString(" AND ")
-		buf.WriteString(joinOnColumns("D", "T", entity.keyColumns))
+func (e dedupeEntity) groupColumns(alias string) string {
+	keys := qualifyColumns(alias, e.keyColumns)
+	if e.mode == dedupeByData {
+		keys += ", " + alias + ".DATA"
 	}
-	buf.WriteString("\n)")
-	return buf.String()
+	return keys
+}
+
+func buildDeleteDuplicatesStmt(entity dedupeEntity, bounds dedupeRange) string {
+	source := entity.table + " T"
+	where := "(SELECT TYPE_ID FROM CHUNK WHERE ID = T.CHUNK_ID) IN (" + strings.Join(placeholders(entity.chunkTypes), ",") + ")"
+	if predicate := bounds.predicate("T"); predicate != "" {
+		// Force the primary-key prefix search even when ANALYZE makes scanning
+		// an identity index and then filtering by ID look cheaper to SQLite.
+		source += " INDEXED BY " + dedupeRangeIndex(entity.table)
+		where += " AND " + predicate
+	}
+	// Scalar lookups constrain CHUNK by its rowid on each eligible payload
+	// row. SQLite cannot reorder a join or build a Bloom filter over CHUNK.
+	// COALESCE puts a missing session in the same tier as unfinished ones.
+	return fmt.Sprintf(`WITH ranked AS (
+		SELECT T.rowid AS RID, ROW_NUMBER() OVER (
+			PARTITION BY %s
+			ORDER BY COALESCE((
+				SELECT FINISHED = TRUE FROM SESSION
+				WHERE ID = (SELECT SESSION_ID FROM CHUNK WHERE ID = T.CHUNK_ID)
+			), FALSE) DESC, T.CHUNK_ID DESC
+		) AS POS
+		FROM %s
+		WHERE %s
+	)
+	DELETE FROM %s WHERE rowid IN (SELECT RID FROM ranked WHERE POS > 1)
+	RETURNING CHUNK_ID`, entity.groupColumns("T"), source, where, entity.table)
 }
 
 func withDuplicateRows(entity dedupeEntity, final string) string {
 	var buf strings.Builder
-	buf.WriteString("WITH latest AS (\n")
-	buf.WriteString("SELECT ")
+	buf.WriteString("WITH eligible_chunks AS NOT MATERIALIZED (\n")
+	buf.WriteString("SELECT ID, SESSION_ID FROM CHUNK WHERE TYPE_ID IN (")
+	buf.WriteString(strings.Join(placeholders(entity.chunkTypes), ","))
+	buf.WriteString(")\n), ")
+	buf.WriteString("latest AS (\nSELECT ")
 	buf.WriteString(selectAliasedColumns("T", entity.keyColumns))
 	if entity.mode == dedupeByData {
 		buf.WriteString(", T.DATA AS DATA")
 	}
-	buf.WriteString(", MAX(T.CHUNK_ID) AS KEEP_CHUNK_ID\n")
+	buf.WriteString(", COALESCE(MAX(CASE WHEN S.FINISHED = TRUE THEN T.CHUNK_ID END), MAX(T.CHUNK_ID)) AS KEEP_CHUNK_ID\n")
 	buf.WriteString("FROM ")
 	buf.WriteString(entity.table)
-	buf.WriteString(" T\nJOIN CHUNK C ON C.ID = T.CHUNK_ID\n")
-	buf.WriteString("WHERE C.TYPE_ID IN (")
-	buf.WriteString(strings.Join(placeholders(entity.chunkTypes), ","))
-	buf.WriteString(")\nGROUP BY ")
-	buf.WriteString(qualifyColumns("T", entity.keyColumns))
-	if entity.mode == dedupeByData {
-		buf.WriteString(", T.DATA")
-	}
-	buf.WriteString("\n),\nduplicates AS (\n")
-	buf.WriteString("SELECT T.")
+	buf.WriteString(" T\nJOIN eligible_chunks C ON C.ID = T.CHUNK_ID\n")
+	buf.WriteString("LEFT JOIN SESSION S ON S.ID = C.SESSION_ID\nGROUP BY ")
+	buf.WriteString(entity.groupColumns("T"))
+	buf.WriteString("\n),\nduplicates AS (\nSELECT T.")
 	buf.WriteString(strings.Join(entity.keyColumns, ", T."))
 	buf.WriteString(", T.CHUNK_ID\n")
 	buf.WriteString("FROM ")
 	buf.WriteString(entity.table)
-	buf.WriteString(" T\nJOIN latest L ON ")
+	buf.WriteString(" T\nJOIN eligible_chunks C ON C.ID = T.CHUNK_ID\nJOIN latest L ON ")
 	buf.WriteString(joinOnColumns("T", "L", entity.keyColumns))
 	if entity.mode == dedupeByData {
 		buf.WriteString(" AND L.DATA = T.DATA")
 	}
-	buf.WriteString("\nWHERE T.CHUNK_ID < L.KEEP_CHUNK_ID\n)\n")
+	buf.WriteString("\nWHERE T.CHUNK_ID <> L.KEEP_CHUNK_ID\n)\n")
 	buf.WriteString(final)
 	return buf.String()
 }

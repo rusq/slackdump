@@ -37,6 +37,7 @@ from the project's GitHub issue tracker.
   - [Viewer panics / crashes on certain message types](#viewer-panics--crashes-on-certain-message-types)
   - [`gzip: invalid header` on ExFAT drives (macOS)](#gzip-invalid-header-on-exfat-drives-macos)
 - [Headless / Docker / CI](#headless--docker--ci)
+  - [Slack is reachable only through a proxy](#slack-is-reachable-only-through-a-proxy)
 
 ---
 
@@ -315,7 +316,7 @@ config file with the defaults, lower the rate and burst values to taste, then
 pass it to the command:
 
 ```bash
-slackdump config new -o api.toml
+slackdump config new api.toml
 # edit api.toml, then:
 slackdump archive -api-config api.toml ...
 ```
@@ -435,6 +436,19 @@ See [issues #468, #476].
 
 ## Built-in Viewer (`slackdump view`)
 
+### Viewer starts at the oldest messages
+
+Oldest is the default landing position. Open **Settings** beside the sidebar
+heading and choose **Latest** to start at the bottom when opening conversations.
+Use **Jump to latest** for a one-time jump without changing the preference.
+Messages remain in chronological order; message links and browser history take
+precedence over the preference.
+
+Settings are saved in this browser's local storage for the viewer address.
+Archives at the same address share settings; changing the browser, hostname,
+port, or protocol gives separate settings. Clearing site data resets them.
+Settings affect the live viewer only and never modify the archive.
+
 ### Viewer returns 404 for downloaded attachments
 
 **Symptoms:** Files show as downloaded in the archive, but clicking them in the
@@ -485,6 +499,15 @@ run:
 
 ```bash
 slackdump help transfer
+```
+
+### Slack is reachable only through a proxy
+
+Slackdump honours the standard `HTTPS_PROXY` and `NO_PROXY` environment
+variables (or their lowercase forms) for Slack API requests:
+
+```bash
+HTTPS_PROXY=http://proxy.example.com:3128 slackdump archive
 ```
 
 ---

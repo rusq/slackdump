@@ -92,7 +92,7 @@ func Open(ctx context.Context, path string) (*Source, error) {
 	if err := migrate(ctx, path); err != nil {
 		return nil, err
 	}
-	conn, err := sqlx.Open(repository.Driver, "file:"+path+"?mode=ro")
+	conn, err := sqlx.Open(repository.Driver, repository.DSN(path, repository.ModeRO))
 	if err != nil {
 		return nil, err
 	}
@@ -111,16 +111,13 @@ func OpenRW(ctx context.Context, path string) (*RWSource, error) {
 	if err := migrate(ctx, path); err != nil {
 		return nil, err
 	}
-	conn, err := sqlx.Open(repository.Driver, "file:"+path+"?mode=rw")
+	conn, err := sqlx.Open(repository.Driver, repository.DSN(path, repository.ModeRW))
 	if err != nil {
 		return nil, err
 	}
 	if err := conn.PingContext(ctx); err != nil {
-		return nil, err
-	}
-	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = ON"); err != nil {
 		conn.Close()
-		return nil, fmt.Errorf("enable foreign keys: %w", err)
+		return nil, err
 	}
 	return &RWSource{Source: &Source{conn: conn, canClose: true}}, nil
 }
@@ -285,6 +282,24 @@ func (s *Source) AllMessages(ctx context.Context, channelID string) (iter.Seq2[s
 func (s *Source) AllThreadMessages(ctx context.Context, channelID, threadID string) (iter.Seq2[slack.Message, error], error) {
 	mr := repository.NewMessageRepository()
 	it, err := mr.AllForThread(ctx, s.conn, channelID, threadID)
+	if err != nil {
+		return nil, err
+	}
+	return valueIter(it), nil
+}
+
+// CanvasMessages returns archived canvas discussion roots for a hidden canvas channel.
+func (s *Source) CanvasMessages(ctx context.Context, hiddenChannelID string) (iter.Seq2[slack.Message, error], error) {
+	it, err := repository.NewMessageRepository().AllCanvasMessages(ctx, s.conn, hiddenChannelID)
+	if err != nil {
+		return nil, err
+	}
+	return valueIter(it), nil
+}
+
+// CanvasThreadMessages returns the root and replies for one canvas discussion.
+func (s *Source) CanvasThreadMessages(ctx context.Context, hiddenChannelID, threadTS string) (iter.Seq2[slack.Message, error], error) {
+	it, err := repository.NewMessageRepository().AllForCanvasThread(ctx, s.conn, hiddenChannelID, threadTS)
 	if err != nil {
 		return nil, err
 	}

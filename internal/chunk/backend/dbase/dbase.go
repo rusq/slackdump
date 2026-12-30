@@ -58,10 +58,12 @@ type SessionInfo struct {
 	Args           string
 }
 
+// dbInitCommands are executed once on the database.  Only database-scoped
+// (persistent) pragmas belong here: connection-scoped pragmas, such as
+// foreign_keys and synchronous, executed through *sqlx.DB apply to a single
+// pooled connection only.  These are set in [repository.DSN] instead.
 var dbInitCommands = []string{
-	"PRAGMA journal_mode=WAL",   // enable WAL mode
-	"PRAGMA synchronous=NORMAL", // enable synchronous mode
-	"PRAGMA foreign_keys=ON",    // enable foreign keys
+	"PRAGMA journal_mode=WAL", // enable WAL mode (persistent)
 }
 
 type options struct {
@@ -83,13 +85,18 @@ func WithVerbose(v bool) Option {
 	}
 }
 
+// WithOnlyNewOrChangedUsers instructs to insert the user in consequent session
+// only in case if it is a new user or the user details were updated. Default -
+// to insert the user regardless.
 func WithOnlyNewOrChangedUsers(v bool) Option {
 	return func(o *options) {
 		o.onlyNewOrChangedUsers = v
 	}
 }
 
-// New return the new database processor.
+// New return the new database processor.  The conn should be opened with
+// [repository.DSN], so that foreign keys are enforced on every pooled
+// connection.
 func New(ctx context.Context, conn *sqlx.DB, p SessionInfo, opts ...Option) (*DBP, error) {
 	var options options
 	options.apply(opts...)
@@ -224,6 +231,20 @@ func NewThreadSkipper(conn *sqlx.DB) func(ctx context.Context, channelID, thread
 	mr := repository.NewMessageRepository()
 	return func(ctx context.Context, channelID, threadTS string, replyCount int) bool {
 		n, err := mr.CountThread(ctx, conn, channelID, threadTS)
+		if err != nil {
+			return false
+		}
+		return n == int64(replyCount)+1
+	}
+}
+
+// NewCanvasThreadSkipper returns a predicate suitable for
+// stream.OptSkipCanvasThreadFunc. It returns true when the database already
+// holds the canvas root and all replies in the hidden canvas channel.
+func NewCanvasThreadSkipper(conn *sqlx.DB) func(ctx context.Context, channelID, threadTS string, replyCount int) bool {
+	mr := repository.NewMessageRepository()
+	return func(ctx context.Context, channelID, threadTS string, replyCount int) bool {
+		n, err := mr.CountCanvasThread(ctx, conn, channelID, threadTS)
 		if err != nil {
 			return false
 		}

@@ -51,6 +51,8 @@ type PageRenderer interface {
 	RenderUser(ctx context.Context, userID string, w io.Writer) error
 	RenderCanvas(ctx context.Context, channelID string, w io.Writer) error
 	RenderCanvasContent(ctx context.Context, channelID string, w io.Writer) error
+	RenderCanvasComments(ctx context.Context, channelID string, w io.Writer) error
+	RenderCanvasComment(ctx context.Context, channelID, threadTS string, w io.Writer) error
 }
 
 // compile-time check that *Viewer implements PageRenderer.
@@ -75,7 +77,14 @@ type Viewer struct {
 type Option func(*viewerOptions)
 
 type viewerOptions struct {
-	mode renderer.Mode
+	mode         renderer.Mode
+	allowedHosts []string
+}
+
+// WithAllowedHosts permits exact additional Host header values for a live
+// viewer. It is intended for an explicitly configured LAN host or proxy.
+func WithAllowedHosts(hosts ...string) Option {
+	return func(o *viewerOptions) { o.allowedHosts = append(o.allowedHosts, hosts...) }
 }
 
 func WithMode(mode renderer.Mode) Option {
@@ -154,6 +163,8 @@ func New(ctx context.Context, addr string, r source.Sourcer, opts ...Option) (*V
 	mux.HandleFunc("GET /archives/{id}", v.newFileHandler(v.channelHandler))
 	mux.HandleFunc("GET /archives/{id}/canvas", v.newFileHandler(v.canvasHandler))
 	mux.HandleFunc("GET /archives/{id}/canvas/content", v.newFileHandler(v.canvasContentHandler))
+	mux.HandleFunc("GET /archives/{id}/canvas/comments", v.newFileHandler(v.canvasCommentsHandler))
+	mux.HandleFunc("GET /archives/{id}/canvas/comments/{ts}", v.newFileHandler(v.canvasCommentHandler))
 	// https: //ora600.slack.com/archives/DHMAB25DY/p1710063528879959
 	// https://ora600.slack.com/archives/CHY5HUESG/p1738580940349469?thread_ts=1737716342.919259&cid=CHY5HUESG
 	mux.HandleFunc("GET /archives/{id}/alias/", v.aliasHandler)
@@ -162,9 +173,13 @@ func New(ctx context.Context, addr string, r source.Sourcer, opts ...Option) (*V
 	mux.HandleFunc("GET /archives/{id}/{ts}", v.newFileHandler(v.postRedirectHandler))
 	mux.HandleFunc("GET /team/{user_id}", v.userHandler)
 	mux.Handle("GET /slackdump/file/{id}/{filename}", cacheMwareFunc(3*hour)(http.HandlerFunc(v.fileHandler)))
+	handler := securityHeaders(mux)
+	if options.mode == renderer.ModeLive {
+		handler = hostGuard(allowedHosts(addr, options.allowedHosts), handler)
+	}
 	v.srv = &http.Server{
 		Addr:    addr,
-		Handler: middleware.Logger(mux),
+		Handler: middleware.Logger(handler),
 	}
 
 	return v, nil

@@ -17,6 +17,7 @@ package source
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 
@@ -61,12 +62,13 @@ func TestChunkDir_ChannelInfo(t *testing.T) {
 		channelID string
 	}
 	tests := []struct {
-		name    string
-		fields  fields
-		args    args
-		prepFn  chunkPrepFn
-		want    *slack.Channel
-		wantErr bool
+		name      string
+		fields    fields
+		args      args
+		prepFn    chunkPrepFn
+		want      *slack.Channel
+		wantErr   bool
+		wantErrIs error
 	}{
 		{
 			name: "channel info is in the channel file",
@@ -143,6 +145,40 @@ func TestChunkDir_ChannelInfo(t *testing.T) {
 			want:    nil,
 			wantErr: true,
 		},
+		{
+			name: "path traversal channel ID is rejected",
+			fields: fields{
+				d: testDir(t),
+			},
+			args: args{
+				channelID: testChannelInfo.ID + "-../../priv/" + testChannelInfo.ID,
+			},
+			want:      nil,
+			wantErr:   true,
+			wantErrIs: ErrNotFound,
+		},
+		{
+			name: "glob channel ID is rejected",
+			fields: fields{
+				d: testDir(t),
+			},
+			args: args{
+				channelID: "*",
+			},
+			prepFn: func(t *testing.T, ctx context.Context, d *chunk.Directory) {
+				p, err := directory.NewConversation(d, nopFiler{}, &chunk.NopTransformer{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer p.Close()
+				if err := p.ChannelInfo(ctx, &testChannelInfo, "123456.789"); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want:      nil,
+			wantErr:   true,
+			wantErrIs: ErrNotFound,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -159,6 +195,9 @@ func TestChunkDir_ChannelInfo(t *testing.T) {
 			if (err != nil) != tt.wantErr {
 				t.Errorf("ChunkDir.ChannelInfo() error = %v, wantErr %v", err, tt.wantErr)
 				return
+			}
+			if tt.wantErrIs != nil && !errors.Is(err, tt.wantErrIs) {
+				t.Errorf("ChunkDir.ChannelInfo() error = %v, want errors.Is %v", err, tt.wantErrIs)
 			}
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("ChunkDir.ChannelInfo() = %v, want %v", got, tt.want)

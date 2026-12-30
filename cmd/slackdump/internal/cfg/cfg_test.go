@@ -109,6 +109,43 @@ func TestSetBaseFlags(t *testing.T) {
 	})
 }
 
+func TestBaseFlagsUsage(t *testing.T) {
+	masks := map[string]FlagMask{
+		"default":  DefaultFlags,
+		"omit all": OmitAll,
+		"no cache": OmitCacheDir | OmitAuthFlags,
+	}
+	for name, mask := range masks {
+		t.Run(name+": same flags as SetBaseFlags", func(t *testing.T) {
+			want := flag.NewFlagSet("want", flag.ContinueOnError)
+			SetBaseFlags(want, mask)
+			got := flag.NewFlagSet("got", flag.ContinueOnError)
+			BaseFlagsUsage(got, mask)
+
+			var wantNames, gotNames []string
+			want.VisitAll(func(f *flag.Flag) { wantNames = append(wantNames, f.Name) })
+			got.VisitAll(func(f *flag.Flag) { gotNames = append(gotNames, f.Name) })
+			assert.Equal(t, wantNames, gotNames)
+		})
+		t.Run(name+": globals are not modified", func(t *testing.T) {
+			oldTrace, oldVerbose, oldCache, oldWS := TraceFile, Verbose, LocalCacheDir, Workspace
+			t.Cleanup(func() {
+				TraceFile, Verbose, LocalCacheDir, Workspace = oldTrace, oldVerbose, oldCache, oldWS
+			})
+			TraceFile, Verbose, LocalCacheDir, Workspace = "sentinel", true, "sentinel", "sentinel"
+
+			fs := flag.NewFlagSet("test", flag.ContinueOnError)
+			BaseFlagsUsage(fs, mask)
+			require.NoError(t, fs.Parse([]string{"-trace", "other", "-v=false"}))
+
+			assert.Equal(t, "sentinel", TraceFile)
+			assert.True(t, Verbose)
+			assert.Equal(t, "sentinel", LocalCacheDir)
+			assert.Equal(t, "sentinel", Workspace)
+		})
+	}
+}
+
 func TestBuildInfo_IsReleased(t *testing.T) {
 	tests := []struct {
 		name     string

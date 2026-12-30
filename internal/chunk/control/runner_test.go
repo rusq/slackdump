@@ -26,10 +26,12 @@ import (
 
 	"github.com/rusq/slack"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
 	"github.com/rusq/slackdump/v4"
 	"github.com/rusq/slackdump/v4/internal/chunk/control/mock_control"
+	"github.com/rusq/slackdump/v4/internal/fixtures"
 	"github.com/rusq/slackdump/v4/internal/structures"
 	"github.com/rusq/slackdump/v4/mocks/mock_processor"
 	"github.com/rusq/slackdump/v4/processor"
@@ -219,7 +221,8 @@ func Test_combinedGenerator_Generate(t *testing.T) {
 	type fields struct {
 		// s       Streamer
 		// p       processor.Channels
-		chTypes []string
+		memberOnly bool
+		chTypes    []string
 	}
 	type args struct {
 		ctx context.Context
@@ -289,6 +292,36 @@ func Test_combinedGenerator_Generate(t *testing.T) {
 			want: []structures.EntityItem{
 				{Id: "C11111111", Include: true, Oldest: date1, Latest: date2},
 				{Id: "C22222222", Include: true},
+				{Id: "G44444444", Include: true},
+				{Id: "D33333333", Include: true},
+			},
+			wantErr: false,
+		},
+		{
+			name: "skips API channels the user is not a member of, if memberOnly",
+			fields: fields{
+				memberOnly: true,
+				chTypes:    nil,
+			},
+			args: args{
+				ctx: t.Context(),
+				list: structures.NewEntityListFromItems(
+					structures.EntityItem{Id: "C55555555", Include: true, Oldest: date1, Latest: date2},
+				),
+			},
+			expectFn: func(s *mock_control.MockStreamer, p *mock_processor.MockChannels) {
+				s.EXPECT().
+					ListChannels(gomock.Any(), gomock.Any(), &slack.GetConversationsParameters{Types: slackdump.AllChanTypes}).
+					DoAndReturn(
+						func(ctx context.Context, proc processor.Channels, p *slack.GetConversationsParameters) error {
+							proc.Channels(t.Context(), []slack.Channel{testPubChanMember, testPubChanNonMember, testGroupChanNonMember, testPrivChanNonMember})
+							return nil
+						})
+				p.EXPECT().Channels(gomock.Any(), []slack.Channel{testPubChanMember, testPubChanNonMember, testGroupChanNonMember, testPrivChanNonMember}).Return(nil)
+			},
+			want: []structures.EntityItem{
+				{Id: "C55555555", Include: true, Oldest: date1, Latest: date2},
+				{Id: "C11111111", Include: true},
 				{Id: "G44444444", Include: true},
 				{Id: "D33333333", Include: true},
 			},
@@ -402,9 +435,10 @@ func Test_combinedGenerator_Generate(t *testing.T) {
 				tt.expectFn(s, p)
 			}
 			g := &combinedGenerator{
-				s:       s,
-				p:       p,
-				chTypes: tt.fields.chTypes,
+				s:          s,
+				p:          p,
+				memberOnly: tt.fields.memberOnly,
+				chTypes:    tt.fields.chTypes,
 			}
 			errC := make(chan error, 1)
 			listC, done := g.Generate(tt.args.ctx, errC, tt.args.list)
@@ -482,6 +516,11 @@ func Test_tryClose(t *testing.T) {
 }
 
 func Test_newGenerator(t *testing.T) {
+	unscoped, err := structures.NewEntityList([]string{"^"})
+	require.NoError(t, err)
+	exclusions, err := structures.NewEntityList([]string{"^C11111111"})
+	require.NoError(t, err)
+
 	type args struct {
 		s     Streamer
 		p     superprocessor
@@ -512,11 +551,16 @@ func Test_newGenerator(t *testing.T) {
 			want: &listGen{},
 		},
 		{
+			name: "unscoped",
+			args: args{
+				list: unscoped,
+			},
+			want: &apiGenerator{},
+		},
+		{
 			name: "exclusive",
 			args: args{
-				s:     nil,
-				flags: Flags{},
-				list:  structures.NewEntityListFromItems(structures.EntityItem{Id: "C11111111", Include: false}),
+				list: exclusions,
 			},
 			want: &apiGenerator{},
 		},
@@ -710,6 +754,53 @@ func Test_runWorkers(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("all explicit includes excluded", func(t *testing.T) {
+		file := fixtures.MkTestFile(t, t.TempDir(), "C11111111,2024-01-01\n")
+		list, err := structures.NewEntityList([]string{"@" + file, "^C11111111"})
+		require.NoError(t, err)
+
+		ctrl := gomock.NewController(t)
+		s := mock_control.NewMockStreamer(ctrl) // no calls expected
+
+		err = runWorkers(t.Context(), s, list, superprocessor{
+			Conversations: mock_processor.NewMockConversations(ctrl),
+			Users:         mock_processor.NewMockUsers(ctrl),
+			Channels:      &processor.NopChannels{},
+			WorkspaceInfo: mock_processor.NewMockWorkspaceInfo(ctrl),
+		}, Flags{})
+		require.ErrorIs(t, err, ErrNothingToDo)
+	})
+
+	t.Run("refresh with all explicit includes excluded", func(t *testing.T) {
+		list, err := structures.NewEntityList([]string{"C11111111", "^C11111111"})
+		require.NoError(t, err)
+
+		ctrl := gomock.NewController(t)
+		s := mock_control.NewMockStreamer(ctrl)
+		conversations := mock_processor.NewMockConversations(ctrl)
+		users := mock_processor.NewMockUsers(ctrl)
+		workspace := mock_processor.NewMockWorkspaceInfo(ctrl)
+
+		s.EXPECT().WorkspaceInfo(gomock.Any(), workspace).Return(nil)
+		s.EXPECT().Users(gomock.Any(), users, gomock.Any()).Return(nil)
+		s.EXPECT().ListChannels(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+		s.EXPECT().Conversations(gomock.Any(), conversations, gomock.Any()).DoAndReturn(
+			func(_ context.Context, _ processor.Conversations, links <-chan structures.EntityItem) error {
+				for item := range links {
+					t.Errorf("unexpected conversation: %v", item)
+				}
+				return nil
+			})
+		conversations.EXPECT().Close().Return(nil)
+
+		require.NoError(t, runWorkers(t.Context(), s, list, superprocessor{
+			Conversations: conversations,
+			Users:         users,
+			Channels:      &processor.NopChannels{},
+			WorkspaceInfo: workspace,
+		}, Flags{Refresh: true}))
+	})
 
 	t.Run("conversation failure cancels blocked API generator", func(t *testing.T) {
 		ctrl := gomock.NewController(t)

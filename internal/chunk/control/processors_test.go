@@ -19,6 +19,7 @@ import (
 	"context"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/rusq/slack"
 	"github.com/stretchr/testify/assert"
@@ -658,11 +659,15 @@ func Test_combinedChannels_Channels(t *testing.T) {
 		ch  []slack.Channel
 	}
 	tests := []struct {
-		name    string
-		fields  fields
-		args    args
-		want    []structures.EntityItem
-		wantErr bool
+		name   string
+		fields fields
+		args   args
+		// noReceiver leaves the output channel without a reader, so that
+		// the send can never proceed and the select deterministically
+		// takes the ctx.Done() branch.
+		noReceiver bool
+		want       []structures.EntityItem
+		wantErr    error
 	}{
 		{
 			name: "no processed channels",
@@ -684,7 +689,7 @@ func Test_combinedChannels_Channels(t *testing.T) {
 				{Id: "D33333333", Include: true},
 				{Id: "G44444444", Include: true},
 			},
-			wantErr: false,
+			wantErr: nil,
 		},
 		{
 			name: "skips processed channels",
@@ -707,7 +712,7 @@ func Test_combinedChannels_Channels(t *testing.T) {
 				{Id: "C22222222", Include: true},
 				{Id: "G44444444", Include: true},
 			},
-			wantErr: false,
+			wantErr: nil,
 		},
 		{
 			name: "cancelled context",
@@ -723,8 +728,8 @@ func Test_combinedChannels_Channels(t *testing.T) {
 					testGroupChanNonMember,
 				},
 			},
-			want:    []structures.EntityItem{},
-			wantErr: true,
+			noReceiver: true,
+			wantErr:    context.Canceled,
 		},
 	}
 	for _, tt := range tests {
@@ -735,14 +740,25 @@ func Test_combinedChannels_Channels(t *testing.T) {
 				processed: tt.fields.processed,
 			}
 
-			collected := collectItems(outputC)
-			if err := c.Channels(tt.args.ctx, tt.args.ch); (err != nil) != tt.wantErr {
-				t.Errorf("combinedChannels.Channels() error = %v, wantErr %v", err, tt.wantErr)
+			var collected func() []structures.EntityItem
+			if !tt.noReceiver {
+				collected = collectItems(outputC)
+			}
+			// Run Channels in a goroutine, so that a regression that
+			// blocks on the send fails the test instead of hanging it.
+			errC := make(chan error, 1)
+			go func() { errC <- c.Channels(tt.args.ctx, tt.args.ch) }()
+			select {
+			case err := <-errC:
+				assert.ErrorIs(t, err, tt.wantErr)
+			case <-time.After(5 * time.Second):
+				t.Fatal("combinedChannels.Channels() did not return")
 			}
 			close(outputC)
 
-			got := collected()
-			assert.Equal(t, tt.want, got)
+			if collected != nil {
+				assert.Equal(t, tt.want, collected())
+			}
 		})
 	}
 }

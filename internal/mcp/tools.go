@@ -24,9 +24,20 @@ import (
 
 	mcplib "github.com/mark3labs/mcp-go/mcp"
 	mcpsrv "github.com/mark3labs/mcp-go/server"
+	"github.com/rusq/slack"
 
 	"github.com/rusq/slackdump/v4/source"
 )
+
+// readOnlyLocal marks a tool that only reads the local archive: it changes
+// nothing and calls no outside service.  NewTool defaults to destructive and
+// open-world, so all of these must be set.
+var readOnlyLocal = mcplib.WithToolAnnotation(mcplib.ToolAnnotation{
+	ReadOnlyHint:    mcplib.ToBoolPtr(true),
+	DestructiveHint: mcplib.ToBoolPtr(false),
+	IdempotentHint:  mcplib.ToBoolPtr(true),
+	OpenWorldHint:   mcplib.ToBoolPtr(false),
+})
 
 // errNoSource is returned by tool handlers when no source has been loaded yet.
 var errNoSource = errors.New("no archive is loaded; call load_source first")
@@ -37,10 +48,12 @@ func (s *Server) toolLoadSource() mcpsrv.ServerTool {
 	tool := mcplib.NewTool("load_source",
 		mcplib.WithDescription(`Open a Slackdump archive as the active data source.
 
-Calling this tool closes the currently open archive (if any) and opens the
-archive at the given path.  Only one source may be open at any time.  After
-a successful call all data tools (list_channels, list_users, get_messages,
-get_thread, get_workspace_info) operate on the newly opened archive.
+This tool opens the archive at the given path, waits for active reads to finish,
+then closes the previous archive (if any) and replaces it. If opening fails or
+waiting is canceled, the previous archive remains active. After
+a successful call all data tools (list_channels, get_channel, list_users,
+get_messages, get_thread, get_workspace_info) operate on the newly opened
+archive.
 
 Accepted archive formats: SQLite database (.db/.sqlite), Slackdump chunk
 directory, Slackdump dump directory or ZIP, Slack export directory or ZIP.`),
@@ -48,6 +61,12 @@ directory, Slackdump dump directory or ZIP, Slack export directory or ZIP.`),
 			mcplib.Description("Filesystem path to the Slackdump archive file or directory to open."),
 			mcplib.Required(),
 		),
+		// Destructive: opening an older SQLite archive migrates its schema in
+		// place, which can't be undone.
+		mcplib.WithReadOnlyHintAnnotation(false),
+		mcplib.WithDestructiveHintAnnotation(true),
+		mcplib.WithIdempotentHintAnnotation(true),
+		mcplib.WithOpenWorldHintAnnotation(false),
 	)
 	return mcpsrv.ServerTool{Tool: tool, Handler: s.handleLoadSource}
 }
@@ -65,16 +84,17 @@ func (s *Server) handleLoadSource(ctx context.Context, req mcplib.CallToolReques
 		return resultErr(fmt.Errorf("load_source: open %q: %w", path, err)), nil
 	}
 
-	if err := s.loadSource(next); err != nil {
-		// loadSource itself never returns an error currently, but be defensive.
+	// Capture metadata while next is private; another load may close it once published.
+	name, sourceType := next.Name(), next.Type()
+	if err := s.loadSource(ctx, next); err != nil {
 		_ = next.Close()
 		return resultErr(fmt.Errorf("load_source: %w", err)), nil
 	}
 
-	s.logger.InfoContext(ctx, "mcp: load_source: archive opened", "path", path, "type", next.Type())
+	s.logger.InfoContext(ctx, "mcp: load_source: archive opened", "path", path, "type", sourceType)
 	return resultText(fmt.Sprintf(
 		"Archive %q (type: %s) loaded successfully. You can now use the data tools.",
-		next.Name(), next.Type(),
+		name, sourceType,
 	)), nil
 }
 
@@ -83,7 +103,7 @@ func (s *Server) handleLoadSource(ctx context.Context, req mcplib.CallToolReques
 func (s *Server) toolListChannels() mcpsrv.ServerTool {
 	tool := mcplib.NewTool("list_channels",
 		mcplib.WithDescription("List all channels (conversations) present in the Slackdump archive. Returns channel IDs, names, types, and member counts."),
-		mcplib.WithReadOnlyHintAnnotation(true),
+		readOnlyLocal,
 	)
 	return mcpsrv.ServerTool{Tool: tool, Handler: s.handleListChannels}
 }
@@ -103,48 +123,37 @@ type channelSummary struct {
 }
 
 func (s *Server) handleListChannels(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
-	src := s.source()
-	if src == nil {
-		return resultErr(errNoSource), nil
-	}
-
-	channels, err := src.Channels(ctx)
-	if err != nil {
-		if errors.Is(err, source.ErrNotSupported) {
-			return resultText("This archive type does not support listing channels."), nil
+	return s.withSource(ctx, func(src source.Sourcer) (*mcplib.CallToolResult, error) {
+		channels, err := src.Channels(ctx)
+		if err != nil {
+			if errors.Is(err, source.ErrNotSupported) {
+				return resultText("This archive type does not support listing channels."), nil
+			}
+			return resultErr(fmt.Errorf("list_channels: %w", err)), nil
 		}
-		return resultErr(fmt.Errorf("list_channels: %w", err)), nil
-	}
 
-	summaries := make([]channelSummary, 0, len(channels))
-	for _, c := range channels {
-		topic := ""
-		if c.Topic.Value != "" {
-			topic = c.Topic.Value
+		summaries := make([]channelSummary, 0, len(channels))
+		for _, c := range channels {
+			summaries = append(summaries, channelSummary{
+				ID:          c.ID,
+				Name:        c.Name,
+				IsChannel:   c.IsChannel,
+				IsGroup:     c.IsGroup,
+				IsIM:        c.IsIM,
+				IsMPIM:      c.IsMpIM,
+				IsArchived:  c.IsArchived,
+				MemberCount: c.NumMembers,
+				Topic:       c.Topic.Value,
+				Purpose:     c.Purpose.Value,
+			})
 		}
-		purpose := ""
-		if c.Purpose.Value != "" {
-			purpose = c.Purpose.Value
-		}
-		summaries = append(summaries, channelSummary{
-			ID:          c.ID,
-			Name:        c.Name,
-			IsChannel:   c.IsChannel,
-			IsGroup:     c.IsGroup,
-			IsIM:        c.IsIM,
-			IsMPIM:      c.IsMpIM,
-			IsArchived:  c.IsArchived,
-			MemberCount: c.NumMembers,
-			Topic:       topic,
-			Purpose:     purpose,
-		})
-	}
 
-	result, err := resultJSON(summaries)
-	if err != nil {
-		return resultErr(fmt.Errorf("list_channels: serialise: %w", err)), nil
-	}
-	return result, nil
+		result, err := resultJSON(summaries)
+		if err != nil {
+			return resultErr(fmt.Errorf("list_channels: serialise: %w", err)), nil
+		}
+		return result, nil
+	})
 }
 
 // ─── get_channel ──────────────────────────────────────────────────────────────
@@ -156,38 +165,35 @@ func (s *Server) toolGetChannel() mcpsrv.ServerTool {
 			mcplib.Description("The Slack channel ID (e.g. C01234ABCD)"),
 			mcplib.Required(),
 		),
-		mcplib.WithReadOnlyHintAnnotation(true),
+		readOnlyLocal,
 	)
 	return mcpsrv.ServerTool{Tool: tool, Handler: s.handleGetChannel}
 }
 
 func (s *Server) handleGetChannel(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
-	src := s.source()
-	if src == nil {
-		return resultErr(errNoSource), nil
-	}
-
-	channelID, ok := stringArg(req, "channel_id")
-	if !ok || channelID == "" {
-		return resultErr(errors.New("get_channel: channel_id is required")), nil
-	}
-
-	ch, err := src.ChannelInfo(ctx, channelID)
-	if err != nil {
-		if errors.Is(err, source.ErrNotFound) {
-			return resultText(fmt.Sprintf("Channel %q not found in archive.", channelID)), nil
+	return s.withSource(ctx, func(src source.Sourcer) (*mcplib.CallToolResult, error) {
+		channelID, ok := stringArg(req, "channel_id")
+		if !ok || channelID == "" {
+			return resultErr(errors.New("get_channel: channel_id is required")), nil
 		}
-		if errors.Is(err, source.ErrNotSupported) {
-			return resultText("This archive type does not support channel info lookup."), nil
-		}
-		return resultErr(fmt.Errorf("get_channel: %w", err)), nil
-	}
 
-	result, err := resultJSON(ch)
-	if err != nil {
-		return resultErr(fmt.Errorf("get_channel: serialise: %w", err)), nil
-	}
-	return result, nil
+		ch, err := src.ChannelInfo(ctx, channelID)
+		if err != nil {
+			if errors.Is(err, source.ErrNotFound) {
+				return resultText(fmt.Sprintf("Channel %q not found in archive.", channelID)), nil
+			}
+			if errors.Is(err, source.ErrNotSupported) {
+				return resultText("This archive type does not support channel info lookup."), nil
+			}
+			return resultErr(fmt.Errorf("get_channel: %w", err)), nil
+		}
+
+		result, err := resultJSON(ch)
+		if err != nil {
+			return resultErr(fmt.Errorf("get_channel: serialise: %w", err)), nil
+		}
+		return result, nil
+	})
 }
 
 // ─── list_users ───────────────────────────────────────────────────────────────
@@ -195,7 +201,7 @@ func (s *Server) handleGetChannel(ctx context.Context, req mcplib.CallToolReques
 func (s *Server) toolListUsers() mcpsrv.ServerTool {
 	tool := mcplib.NewTool("list_users",
 		mcplib.WithDescription("List all users/members in the Slackdump archive. Returns user IDs, display names, real names, and email addresses."),
-		mcplib.WithReadOnlyHintAnnotation(true),
+		readOnlyLocal,
 	)
 	return mcpsrv.ServerTool{Tool: tool, Handler: s.handleListUsers}
 }
@@ -213,38 +219,35 @@ type userSummary struct {
 }
 
 func (s *Server) handleListUsers(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
-	src := s.source()
-	if src == nil {
-		return resultErr(errNoSource), nil
-	}
-
-	users, err := src.Users(ctx)
-	if err != nil {
-		if errors.Is(err, source.ErrNotSupported) {
-			return resultText("This archive type does not support listing users."), nil
+	return s.withSource(ctx, func(src source.Sourcer) (*mcplib.CallToolResult, error) {
+		users, err := src.Users(ctx)
+		if err != nil {
+			if errors.Is(err, source.ErrNotSupported) {
+				return resultText("This archive type does not support listing users."), nil
+			}
+			return resultErr(fmt.Errorf("list_users: %w", err)), nil
 		}
-		return resultErr(fmt.Errorf("list_users: %w", err)), nil
-	}
 
-	summaries := make([]userSummary, 0, len(users))
-	for _, u := range users {
-		summaries = append(summaries, userSummary{
-			ID:          u.ID,
-			Name:        u.Name,
-			RealName:    u.RealName,
-			DisplayName: u.Profile.DisplayName,
-			Email:       u.Profile.Email,
-			IsBot:       u.IsBot,
-			IsDeleted:   u.Deleted,
-			TZ:          u.TZ,
-		})
-	}
+		summaries := make([]userSummary, 0, len(users))
+		for _, u := range users {
+			summaries = append(summaries, userSummary{
+				ID:          u.ID,
+				Name:        u.Name,
+				RealName:    u.RealName,
+				DisplayName: u.Profile.DisplayName,
+				Email:       u.Profile.Email,
+				IsBot:       u.IsBot,
+				IsDeleted:   u.Deleted,
+				TZ:          u.TZ,
+			})
+		}
 
-	result, err := resultJSON(summaries)
-	if err != nil {
-		return resultErr(fmt.Errorf("list_users: serialise: %w", err)), nil
-	}
-	return result, nil
+		result, err := resultJSON(summaries)
+		if err != nil {
+			return resultErr(fmt.Errorf("list_users: serialise: %w", err)), nil
+		}
+		return result, nil
+	})
 }
 
 // ─── get_messages ─────────────────────────────────────────────────────────────
@@ -266,7 +269,7 @@ Thread reply counts are included but thread bodies are not; use get_thread for t
 		mcplib.WithString("after_ts",
 			mcplib.Description("Return only messages with a timestamp strictly after this value (Slack ts format, e.g. \"1609459200.000001\"). Use for pagination."),
 		),
-		mcplib.WithReadOnlyHintAnnotation(true),
+		readOnlyLocal,
 	)
 	return mcpsrv.ServerTool{Tool: tool, Handler: s.handleGetMessages}
 }
@@ -288,63 +291,69 @@ const (
 )
 
 func (s *Server) handleGetMessages(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
-	src := s.source()
-	if src == nil {
-		return resultErr(errNoSource), nil
-	}
-
-	channelID, ok := stringArg(req, "channel_id")
-	if !ok || channelID == "" {
-		return resultErr(errors.New("get_messages: channel_id is required")), nil
-	}
-
-	limit := intArg(req, "limit", defLimit)
-	limit = max(min(limit, maxLimit), minLimit) // ensure within bounds
-
-	afterTS, _ := stringArg(req, "after_ts")
-
-	iter, err := src.AllMessages(ctx, channelID)
-	if err != nil {
-		if errors.Is(err, source.ErrNotFound) {
-			return resultText(fmt.Sprintf("No messages found for channel %q.", channelID)), nil
+	return s.withSource(ctx, func(src source.Sourcer) (*mcplib.CallToolResult, error) {
+		channelID, ok := stringArg(req, "channel_id")
+		if !ok || channelID == "" {
+			return resultErr(errors.New("get_messages: channel_id is required")), nil
 		}
-		if errors.Is(err, source.ErrNotSupported) {
-			return resultText("This archive type does not support reading messages."), nil
-		}
-		return resultErr(fmt.Errorf("get_messages: %w", err)), nil
-	}
 
-	var msgs []messageSummary
-	for msg, err := range iter {
+		limit := intArg(req, "limit", defLimit)
+		limit = max(min(limit, maxLimit), minLimit) // ensure within bounds
+
+		afterTS, _ := stringArg(req, "after_ts")
+
+		iter, err := src.AllMessages(ctx, channelID)
 		if err != nil {
-			return resultErr(fmt.Errorf("get_messages: iterate: %w", err)), nil
+			if errors.Is(err, source.ErrNotFound) {
+				return resultText(fmt.Sprintf("No messages found for channel %q.", channelID)), nil
+			}
+			if errors.Is(err, source.ErrNotSupported) {
+				return resultText("This archive type does not support reading messages."), nil
+			}
+			return resultErr(fmt.Errorf("get_messages: %w", err)), nil
 		}
-		// Skip thread replies (they have a ThreadTimestamp different from Timestamp).
-		if msg.ThreadTimestamp != "" && msg.ThreadTimestamp != msg.Timestamp {
-			continue
-		}
-		// Apply after_ts filter.
-		if afterTS != "" && msg.Timestamp <= afterTS {
-			continue
-		}
-		msgs = append(msgs, messageSummary{
-			Timestamp:  msg.Timestamp,
-			UserID:     msg.User,
-			Text:       msg.Text,
-			ReplyCount: msg.ReplyCount,
-			ThreadTS:   msg.ThreadTimestamp,
-			Subtype:    msg.SubType,
-		})
-		if len(msgs) >= limit {
-			break
-		}
-	}
 
-	result, err := resultJSON(msgs)
-	if err != nil {
-		return resultErr(fmt.Errorf("get_messages: serialise: %w", err)), nil
-	}
-	return result, nil
+		msgs := make([]messageSummary, 0) // [] rather than null when empty
+		for msg, err := range iter {
+			if err := ctx.Err(); err != nil {
+				return resultErr(fmt.Errorf("get_messages: iterate: %w", err)), nil
+			}
+			if err != nil {
+				return resultErr(fmt.Errorf("get_messages: iterate: %w", err)), nil
+			}
+			// Skip thread replies (they have a ThreadTimestamp different from
+			// Timestamp), but keep the ones also sent to the channel.
+			if isThreadReply(msg) && msg.SubType != slack.MsgSubTypeThreadBroadcast {
+				continue
+			}
+			// Apply after_ts filter.
+			if afterTS != "" && msg.Timestamp <= afterTS {
+				continue
+			}
+			msgs = append(msgs, messageSummary{
+				Timestamp:  msg.Timestamp,
+				UserID:     msg.User,
+				Text:       msg.Text,
+				ReplyCount: msg.ReplyCount,
+				ThreadTS:   msg.ThreadTimestamp,
+				Subtype:    msg.SubType,
+			})
+			if len(msgs) >= limit {
+				break
+			}
+		}
+
+		result, err := resultJSON(msgs)
+		if err != nil {
+			return resultErr(fmt.Errorf("get_messages: serialise: %w", err)), nil
+		}
+		return result, nil
+	})
+}
+
+// isThreadReply reports whether msg is a reply in a thread (not its parent).
+func isThreadReply(msg slack.Message) bool {
+	return msg.ThreadTimestamp != "" && msg.ThreadTimestamp != msg.Timestamp
 }
 
 // ─── get_thread ───────────────────────────────────────────────────────────────
@@ -360,57 +369,57 @@ func (s *Server) toolGetThread() mcpsrv.ServerTool {
 			mcplib.Description("The timestamp of the parent message / thread ID (Slack ts format, e.g. \"1609459200.000001\")"),
 			mcplib.Required(),
 		),
-		mcplib.WithReadOnlyHintAnnotation(true),
+		readOnlyLocal,
 	)
 	return mcpsrv.ServerTool{Tool: tool, Handler: s.handleGetThread}
 }
 
 func (s *Server) handleGetThread(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
-	src := s.source()
-	if src == nil {
-		return resultErr(errNoSource), nil
-	}
-
-	channelID, ok := stringArg(req, "channel_id")
-	if !ok || channelID == "" {
-		return resultErr(errors.New("get_thread: channel_id is required")), nil
-	}
-	threadTS, ok := stringArg(req, "thread_ts")
-	if !ok || threadTS == "" {
-		return resultErr(errors.New("get_thread: thread_ts is required")), nil
-	}
-
-	iter, err := src.AllThreadMessages(ctx, channelID, threadTS)
-	if err != nil {
-		if errors.Is(err, source.ErrNotFound) {
-			return resultText(fmt.Sprintf("Thread %q in channel %q not found.", threadTS, channelID)), nil
+	return s.withSource(ctx, func(src source.Sourcer) (*mcplib.CallToolResult, error) {
+		channelID, ok := stringArg(req, "channel_id")
+		if !ok || channelID == "" {
+			return resultErr(errors.New("get_thread: channel_id is required")), nil
 		}
-		if errors.Is(err, source.ErrNotSupported) {
-			return resultText("This archive type does not support reading threads."), nil
+		threadTS, ok := stringArg(req, "thread_ts")
+		if !ok || threadTS == "" {
+			return resultErr(errors.New("get_thread: thread_ts is required")), nil
 		}
-		return resultErr(fmt.Errorf("get_thread: %w", err)), nil
-	}
 
-	var msgs []messageSummary
-	for msg, err := range iter {
+		iter, err := src.AllThreadMessages(ctx, channelID, threadTS)
 		if err != nil {
-			return resultErr(fmt.Errorf("get_thread: iterate: %w", err)), nil
+			if errors.Is(err, source.ErrNotFound) {
+				return resultText(fmt.Sprintf("Thread %q in channel %q not found.", threadTS, channelID)), nil
+			}
+			if errors.Is(err, source.ErrNotSupported) {
+				return resultText("This archive type does not support reading threads."), nil
+			}
+			return resultErr(fmt.Errorf("get_thread: %w", err)), nil
 		}
-		msgs = append(msgs, messageSummary{
-			Timestamp:  msg.Timestamp,
-			UserID:     msg.User,
-			Text:       msg.Text,
-			ReplyCount: msg.ReplyCount,
-			ThreadTS:   msg.ThreadTimestamp,
-			Subtype:    msg.SubType,
-		})
-	}
 
-	result, err := resultJSON(msgs)
-	if err != nil {
-		return resultErr(fmt.Errorf("get_thread: serialise: %w", err)), nil
-	}
-	return result, nil
+		msgs := make([]messageSummary, 0) // [] rather than null when empty
+		for msg, err := range iter {
+			if err := ctx.Err(); err != nil {
+				return resultErr(fmt.Errorf("get_thread: iterate: %w", err)), nil
+			}
+			if err != nil {
+				return resultErr(fmt.Errorf("get_thread: iterate: %w", err)), nil
+			}
+			msgs = append(msgs, messageSummary{
+				Timestamp:  msg.Timestamp,
+				UserID:     msg.User,
+				Text:       msg.Text,
+				ReplyCount: msg.ReplyCount,
+				ThreadTS:   msg.ThreadTimestamp,
+				Subtype:    msg.SubType,
+			})
+		}
+
+		result, err := resultJSON(msgs)
+		if err != nil {
+			return resultErr(fmt.Errorf("get_thread: serialise: %w", err)), nil
+		}
+		return result, nil
+	})
 }
 
 // ─── get_workspace_info ───────────────────────────────────────────────────────
@@ -418,28 +427,25 @@ func (s *Server) handleGetThread(ctx context.Context, req mcplib.CallToolRequest
 func (s *Server) toolGetWorkspaceInfo() mcpsrv.ServerTool {
 	tool := mcplib.NewTool("get_workspace_info",
 		mcplib.WithDescription("Return workspace/team information stored in the archive, such as team name, domain, and the authenticated user."),
-		mcplib.WithReadOnlyHintAnnotation(true),
+		readOnlyLocal,
 	)
 	return mcpsrv.ServerTool{Tool: tool, Handler: s.handleGetWorkspaceInfo}
 }
 
 func (s *Server) handleGetWorkspaceInfo(ctx context.Context, req mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
-	src := s.source()
-	if src == nil {
-		return resultErr(errNoSource), nil
-	}
-
-	info, err := src.WorkspaceInfo(ctx)
-	if err != nil {
-		if errors.Is(err, source.ErrNotFound) || errors.Is(err, source.ErrNotSupported) {
-			return resultText("Workspace information is not available in this archive."), nil
+	return s.withSource(ctx, func(src source.Sourcer) (*mcplib.CallToolResult, error) {
+		info, err := src.WorkspaceInfo(ctx)
+		if err != nil {
+			if errors.Is(err, source.ErrNotFound) || errors.Is(err, source.ErrNotSupported) {
+				return resultText("Workspace information is not available in this archive."), nil
+			}
+			return resultErr(fmt.Errorf("get_workspace_info: %w", err)), nil
 		}
-		return resultErr(fmt.Errorf("get_workspace_info: %w", err)), nil
-	}
 
-	result, err := resultJSON(info)
-	if err != nil {
-		return resultErr(fmt.Errorf("get_workspace_info: serialise: %w", err)), nil
-	}
-	return result, nil
+		result, err := resultJSON(info)
+		if err != nil {
+			return resultErr(fmt.Errorf("get_workspace_info: serialise: %w", err)), nil
+		}
+		return result, nil
+	})
 }

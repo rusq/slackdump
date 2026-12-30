@@ -34,6 +34,7 @@ import (
 	"github.com/rusq/slackdump/v4/cmd/slackdump/internal/cfg"
 	dedupecmd "github.com/rusq/slackdump/v4/cmd/slackdump/internal/diag/dedupe"
 	"github.com/rusq/slackdump/v4/cmd/slackdump/internal/golang/base"
+	"github.com/rusq/slackdump/v4/cmd/slackdump/internal/progress"
 	"github.com/rusq/slackdump/v4/internal/chunk/backend/dbase"
 	"github.com/rusq/slackdump/v4/internal/chunk/control"
 	"github.com/rusq/slackdump/v4/internal/structures"
@@ -67,7 +68,8 @@ type ResumeParams struct {
 	// not just changed.
 	RecordOnlyNewUsers bool
 	// Lookback specifies the lookback parameter. The "oldest" timestamp for
-	// API requests will be set to Now()-Lookback.  This is required to capture
+	// each channel's (or thread's) API requests is set to the timestamp of
+	// its newest archived message minus Lookback.  This is required to capture
 	// new threads on historical messages, otherwise, new threads on old messages
 	// will not be fetched.
 	Lookback *extDuration
@@ -96,12 +98,15 @@ var resumeFlags = ResumeParams{
 	SkipStaleChannels: new(extDuration),
 }
 
+var progressFlags progress.Flags
+
 func init() {
+	progressFlags.Bind(&CmdResume.Flag)
 	CmdResume.Run = runResume
 	CmdResume.Flag.BoolVar(&resumeFlags.Refresh, "refresh", false, "refresh the list of channels")
 	CmdResume.Flag.BoolVar(&resumeFlags.IncludeThreads, "threads", false, "include threads (slow, and flaky business)")
 	CmdResume.Flag.BoolVar(&resumeFlags.RecordOnlyNewUsers, "only-new-users", true, "record only new or updated users")
-	CmdResume.Flag.Var(resumeFlags.Lookback, "lookback", "lookback window `duration`")
+	CmdResume.Flag.Var(resumeFlags.Lookback, "lookback", "start each channel (and thread, with -threads) this `duration` before its newest archived message")
 	CmdResume.Flag.BoolVar(&resumeFlags.SkipCompleteThreads, "skip-complete-threads", false, "skip threads where DB already has all replies (faster, but won't detect edits/deletes)")
 	CmdResume.Flag.Var(resumeFlags.SkipStaleThreads, "skip-stale-threads", "skip thread entities whose latest reply is older than this `duration` (default: disabled)")
 	CmdResume.Flag.Var(resumeFlags.SkipStaleChannels, "skip-stale-channels", "skip channel entities whose latest message is older than this `duration` (default: disabled; pair with a periodic full-sweep run)")
@@ -206,9 +211,16 @@ func runResume(ctx context.Context, cmd *base.Command, args []string) error {
 	}
 	// inclusive is false, because we don't want to include the latest message
 	// which is already in the database.
-	streamOpts := []stream.Option{stream.OptInclusive(false)}
+	streamOpts := []stream.Option{
+		stream.OptInclusive(false),
+		stream.OptIncludeOlderCanvasRoots(),
+	}
 	if resumeFlags.SkipCompleteThreads {
-		streamOpts = append(streamOpts, stream.OptSkipThreadFunc(dbase.NewThreadSkipper(wconn)))
+		streamOpts = append(
+			streamOpts,
+			stream.OptSkipThreadFunc(dbase.NewThreadSkipper(wconn)),
+			stream.OptSkipCanvasThreadFunc(dbase.NewCanvasThreadSkipper(wconn)),
+		)
 	}
 	if cfg.SavedItems {
 		ecl, err := archive.SavedItemsEdgeClient(ctx)
@@ -235,7 +247,11 @@ func runResume(ctx context.Context, cmd *base.Command, args []string) error {
 		base.SetExitStatus(base.SInitializationError)
 		return fmt.Errorf("error creating archive controller: %w", err)
 	}
-	defer ctrl.Close()
+	defer func() {
+		if closeErr := ctrl.Close(); closeErr != nil {
+			slog.ErrorContext(ctx, "unable to close archive controller", "error", closeErr)
+		}
+	}()
 
 	if err := runArchiveAndCleanup(ctx, ctrl, latestResult.list, wconn, dir, resumeFlags.Dedupe, cfg.SavedItems); err != nil {
 		if errors.Is(err, errRunArchiveController) {

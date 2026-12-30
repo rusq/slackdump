@@ -19,6 +19,7 @@ import (
 	"context"
 	"fmt"
 	"iter"
+	"log/slog"
 	"runtime/trace"
 	"strings"
 
@@ -140,6 +141,13 @@ type MessageRepository interface {
 	AllForID(ctx context.Context, conn sqlx.QueryerContext, channelID string) (iter.Seq2[DBMessage, error], error)
 	// CountThread returns the number of messages in a thread.
 	CountThread(ctx context.Context, conn sqlx.QueryerContext, channelID, threadID string) (int64, error)
+	// CountCanvasThread returns the number of latest canvas root and reply
+	// messages in a hidden canvas channel.
+	CountCanvasThread(ctx context.Context, conn sqlx.QueryerContext, channelID, threadID string) (int64, error)
+	// AllCanvasMessages returns the latest canvas discussion roots.
+	AllCanvasMessages(ctx context.Context, conn sqlx.QueryerContext, channelID string) (iter.Seq2[DBMessage, error], error)
+	// AllForCanvasThread returns the latest root and replies for a canvas discussion.
+	AllForCanvasThread(ctx context.Context, conn sqlx.QueryerContext, channelID, threadID string) (iter.Seq2[DBMessage, error], error)
 	// AllForThread returns all messages in a thread, including parent message.
 	AllForThread(ctx context.Context, conn sqlx.QueryerContext, channelID, threadID string) (iter.Seq2[DBMessage, error], error)
 	// Sorted returns all thread and channel messages in ascending or descending
@@ -197,13 +205,14 @@ func (r messageRepository) AllForID(ctx context.Context, conn sqlx.QueryerContex
 }
 
 // threadCond returns a condition for selecting messages that are part of a
-// thread with additional filtering of thread_broadcast subtype.
+// thread.  Messages of all subtypes (bot_message, file_share, etc.) are
+// included, except for the channel copies of thread_broadcast messages: those
+// are taken only from thread chunks (CH.TYPE_ID = 1).
 func (r messageRepository) threadCond() string {
 	var buf strings.Builder
 	buf.WriteString("T.CHANNEL_ID = ? AND T.PARENT_ID = ? ")
-	buf.WriteString("AND ( JSON_EXTRACT(T.DATA, '$.subtype') IS NULL ")
-	buf.WriteString("OR (JSON_EXTRACT(T.DATA, '$.subtype') = 'thread_broadcast' AND CH.TYPE_ID = 1 )")
-	buf.WriteString("   ) ")
+	buf.WriteString("AND ( COALESCE(JSON_EXTRACT(T.DATA, '$.subtype'), '') <> 'thread_broadcast' ")
+	buf.WriteString("OR CH.TYPE_ID = 1 ) ")
 	return buf.String()
 }
 
@@ -212,7 +221,70 @@ func (r messageRepository) CountThread(ctx context.Context, conn sqlx.QueryerCon
 	if err != nil {
 		return 0, fmt.Errorf("countThread fasttime: %w", err)
 	}
-	return r.countTypeWhere(ctx, conn, queryParams{Where: r.threadCond(), Binds: []any{channelID, parentID}}, chunk.CMessages, chunk.CThreadMessages)
+	return countThread(ctx, conn, r.threadCond(), channelID, parentID, chunk.CMessages, chunk.CThreadMessages)
+}
+
+func (r messageRepository) CountCanvasThread(ctx context.Context, conn sqlx.QueryerContext, channelID, threadID string) (int64, error) {
+	parentID, err := fasttime.TS2int(threadID)
+	if err != nil {
+		return 0, fmt.Errorf("countCanvasThread fasttime: %w", err)
+	}
+	return countThread(ctx, conn, "T.CHANNEL_ID = ? AND T.PARENT_ID = ?", channelID, parentID, chunk.CCanvasMessages, chunk.CCanvasThreadMessages)
+}
+
+func countThread(ctx context.Context, conn sqlx.QueryerContext, condition string, channelID string, parentID int64, rootType, replyType chunk.ChunkType) (int64, error) {
+	ctx, task := trace.NewTask(ctx, "countThread")
+	defer task.End()
+
+	// Materialize the matching IDs before deduplicating so SQLite can use the
+	// (CHANNEL_ID, PARENT_ID) index, even without statistics.
+	stmt := `
+WITH THREAD_IDS AS MATERIALIZED (
+	SELECT T.ID
+	FROM MESSAGE AS T
+	JOIN CHUNK AS CH ON CH.ID = T.CHUNK_ID
+	WHERE CH.TYPE_ID IN (?, ?) AND (` + condition + `)
+)
+SELECT COUNT(DISTINCT ID) FROM THREAD_IDS`
+	binds := []any{rootType, replyType, channelID, parentID}
+	slog.DebugContext(ctx, "count", "stmt", stmt, "binds", binds)
+
+	var n int64
+	if err := conn.QueryRowxContext(ctx, rebind(conn, stmt), binds...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count: %w", err)
+	}
+	return n, nil
+}
+
+func (r messageRepository) AllCanvasMessages(ctx context.Context, conn sqlx.QueryerContext, channelID string) (iter.Seq2[DBMessage, error], error) {
+	return r.allOfTypeWhere(
+		ctx,
+		conn,
+		queryParams{
+			Where:        "T.CHANNEL_ID = ?",
+			Binds:        []any{channelID},
+			UserKeyOrder: true,
+		},
+		chunk.CCanvasMessages,
+	)
+}
+
+func (r messageRepository) AllForCanvasThread(ctx context.Context, conn sqlx.QueryerContext, channelID, threadID string) (iter.Seq2[DBMessage, error], error) {
+	parentID, err := fasttime.TS2int(threadID)
+	if err != nil {
+		return nil, fmt.Errorf("allForCanvasThread fasttime: %w", err)
+	}
+	return r.allOfTypeWhere(
+		ctx,
+		conn,
+		queryParams{
+			Where:        "T.CHANNEL_ID = ? AND T.PARENT_ID = ?",
+			Binds:        []any{channelID, parentID},
+			UserKeyOrder: true,
+		},
+		chunk.CCanvasMessages,
+		chunk.CCanvasThreadMessages,
+	)
 }
 
 func (r messageRepository) AllForThread(ctx context.Context, conn sqlx.QueryerContext, channelID, threadID string) (iter.Seq2[DBMessage, error], error) {

@@ -139,18 +139,32 @@ func (r *STMattermost) Type() StorageType {
 }
 
 func (r *STMattermost) File(id string, name string) (string, error) {
-	// Try sanitized name first
+	// Try sanitized name first. SanitizeFilename always yields a single
+	// safe component, so this lookup cannot leave the id directory.
 	sanitized := SanitizeFilename(name)
 	pth := path.Join(id, sanitized)
 	if _, err := fs.Stat(r.fs, pth); err == nil {
 		return pth, nil
 	}
-	// Optionally, try original name for backward compatibility
-	pthOrig := path.Join(id, name)
+	// Fall back to the original name for backward compatibility (archives
+	// made before names were sanitized may hold nested paths such as
+	// "id/a/b.txt"), but only when the joined path stays inside the id
+	// directory, so that path.Join cannot resolve it to a sibling.
+	pthOrig, ok := joinWithin(id, name)
+	if !ok {
+		return "", fs.ErrNotExist
+	}
 	if _, err := fs.Stat(r.fs, pthOrig); err == nil {
 		return pthOrig, nil
 	}
 	return "", fs.ErrNotExist
+}
+
+// joinWithin joins name to dir with path.Join and reports whether the
+// result is a valid fs.FS path strictly inside dir. dir must be clean.
+func joinWithin(dir, name string) (string, bool) {
+	p := path.Join(dir, name)
+	return p, fs.ValidPath(p) && strings.HasPrefix(p, dir+"/")
 }
 
 // FileByID returns the path of any file with the given ID, regardless of name.

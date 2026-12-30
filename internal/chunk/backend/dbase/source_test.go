@@ -116,6 +116,27 @@ func TestOpen(t *testing.T) {
 	}
 }
 
+func TestOpenRW(t *testing.T) {
+	ctx := context.Background()
+	t.Run("enables foreign keys on every pooled connection", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "slackdump.sqlite")
+		src, err := OpenRW(ctx, path)
+		require.NoError(t, err)
+		t.Cleanup(func() { src.Close() })
+
+		const n = 3
+		src.conn.SetMaxOpenConns(n)
+		for i := range n {
+			c, err := src.conn.Connx(ctx)
+			require.NoError(t, err)
+			t.Cleanup(func() { c.Close() })
+			var fk int
+			require.NoError(t, c.QueryRowxContext(ctx, "PRAGMA foreign_keys").Scan(&fk))
+			assert.Equal(t, 1, fk, "foreign_keys on connection %d", i)
+		}
+	})
+}
+
 func Test_validateDBPath(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("permission-denied stat behavior differs on windows")
@@ -661,6 +682,49 @@ func TestSource_AllThreadMessages(t *testing.T) {
 			testutil.AssertIterResult(t, tt.want, got)
 		})
 	}
+}
+
+func TestSource_CanvasMessages(t *testing.T) {
+	conn := testDB(t)
+	root := slack.Message{Msg: slack.Msg{Timestamp: "1234567890.000001", ThreadTimestamp: "1234567890.000001"}}
+	prepTestChunk(&chunk.Chunk{
+		Type:      chunk.CCanvasMessages,
+		ChannelID: "CCANVAS",
+		Messages:  []slack.Message{root},
+	})(t, conn)
+
+	src := &Source{conn: conn}
+	it, err := src.CanvasMessages(t.Context(), "CCANVAS")
+	require.NoError(t, err)
+	var got []slack.Message
+	for msg, err := range it {
+		require.NoError(t, err)
+		got = append(got, msg)
+	}
+	assert.Equal(t, []slack.Message{root}, got)
+}
+
+func TestSource_CanvasThreadMessages(t *testing.T) {
+	conn := testDB(t)
+	root := slack.Message{Msg: slack.Msg{Timestamp: "1234567890.000001", ThreadTimestamp: "1234567890.000001"}}
+	reply := slack.Message{Msg: slack.Msg{Timestamp: "1234567890.000002", ThreadTimestamp: root.ThreadTimestamp, SubType: "thread_broadcast"}}
+	prepTestChunk(&chunk.Chunk{
+		Type:      chunk.CCanvasThreadMessages,
+		ChannelID: "CCANVAS",
+		ThreadTS:  root.ThreadTimestamp,
+		Parent:    &root,
+		Messages:  []slack.Message{root, reply},
+	})(t, conn)
+
+	src := &Source{conn: conn}
+	it, err := src.CanvasThreadMessages(t.Context(), "CCANVAS", root.ThreadTimestamp)
+	require.NoError(t, err)
+	var got []slack.Message
+	for msg, err := range it {
+		require.NoError(t, err)
+		got = append(got, msg)
+	}
+	assert.Equal(t, []slack.Message{root, reply}, got)
 }
 
 func TestSource_Sorted(t *testing.T) {

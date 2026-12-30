@@ -83,6 +83,20 @@ func (e Error) Unwrap() error {
 	return e.Err
 }
 
+// ErrNothingToDo is returned when exclusions remove every explicitly included
+// entity, so there is nothing left to process.
+var ErrNothingToDo = errors.New("nothing to do: exclusions removed every included conversation")
+
+// checkList returns [ErrNothingToDo] if every explicit include in the list was
+// cancelled by an exclusion.  With Refresh enabled, channels are still
+// discovered through the API, so the list is accepted.
+func checkList(list *structures.EntityList, flags Flags) error {
+	if list != nil && !flags.Refresh && list.HasExplicitIncludes() && !list.HasIncludes() {
+		return ErrNothingToDo
+	}
+	return nil
+}
+
 // superprocessor is a combination of all processors necessary for scraping messages.
 type superprocessor struct {
 	processor.Conversations
@@ -96,15 +110,16 @@ func newGenerator(s Streamer, p superprocessor, flags Flags, list *structures.En
 	if flags.Refresh {
 		// refresh the given list with the channels from the API.
 		return &combinedGenerator{
-			s:       s,
-			p:       p.Channels,
-			chTypes: flags.ChannelTypes,
+			s:          s,
+			p:          p.Channels,
+			memberOnly: flags.MemberOnly,
+			chTypes:    flags.ChannelTypes,
 		}
-	} else if list.HasIncludes() {
+	} else if list.HasExplicitIncludes() {
 		// inclusive export, processes only included channels.
 		return &listGen{}
 	} else {
-		// exclusive export (process only excludes, if any)
+		// Discover channels and apply any exclusions.
 		return &apiGenerator{
 			s:          s,
 			p:          p.Channels,
@@ -118,6 +133,9 @@ func newGenerator(s Streamer, p superprocessor, flags Flags, list *structures.En
 // process it.  It runs the workers in parallel and waits for all of them to
 // finish.  If any of the workers return an error, it returns the error.
 func runWorkers(ctx context.Context, s Streamer, list *structures.EntityList, p superprocessor, flags Flags) error {
+	if err := checkList(list, flags); err != nil {
+		return err
+	}
 	ctx, task := trace.NewTask(ctx, "runWorkers")
 	defer task.End()
 
@@ -291,9 +309,10 @@ func (g *apiGenerator) Generate(ctx context.Context, errC chan<- error, list *st
 // the channels from the list (honouring exclusions), then fetches the rest from
 // the API.  It ignores the thread links in the list.
 type combinedGenerator struct {
-	s       Streamer
-	p       processor.Channels
-	chTypes []string
+	s          Streamer
+	p          processor.Channels
+	memberOnly bool
+	chTypes    []string
 }
 
 func (g *combinedGenerator) Generate(ctx context.Context, errC chan<- error, list *structures.EntityList) (<-chan structures.EntityItem, func()) {
@@ -322,8 +341,9 @@ func (g *combinedGenerator) Generate(ctx context.Context, errC chan<- error, lis
 		//       is that it will be harder to maintain the order of the channels.
 
 		proc := &combinedChannels{
-			output:    links,
-			processed: processed,
+			output:     links,
+			processed:  processed,
+			memberOnly: g.memberOnly,
 		}
 
 		// joined processor will take care of duplicates and will send only

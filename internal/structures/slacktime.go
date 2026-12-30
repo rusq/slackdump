@@ -20,6 +20,7 @@ package structures
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -28,7 +29,7 @@ import (
 // ParseThreadID parses the thread id (ie. p1577694990000400) and returns
 // time.Time.
 func ParseThreadID(threadID string) (time.Time, error) {
-	if len(threadID) == 0 || threadID[0] != 'p' {
+	if len(threadID) < minThreadIDLen || threadID[0] != 'p' {
 		return time.Time{}, errors.New("not a thread ID")
 	}
 	if _, err := strconv.ParseInt(threadID[1:], 10, 64); err != nil {
@@ -69,8 +70,24 @@ func FormatSlackTS(ts time.Time) string {
 	return fmt.Sprintf("%d.%06d", hi, lo)
 }
 
+// minThreadIDLen is the minimum length of a thread ID: "p" followed by at
+// least 10 digits of seconds and 1 digit of microseconds.
+const minThreadIDLen = 12
+
+// slackTSRe matches a Slack timestamp in canonical form, i.e. 1577694990.000400.
+var slackTSRe = regexp.MustCompile(`^\d{10}\.\d{6}$`)
+
+// IsValidSlackTS reports whether ts is a Slack timestamp in canonical form,
+// i.e. 1577694990.000400.
+func IsValidSlackTS(ts string) bool {
+	return slackTSRe.MatchString(ts)
+}
+
+// ThreadIDtoTS converts the thread ID (i.e. p1577694990000400) to a Slack
+// timestamp (1577694990.000400).  It returns an empty string if threadID is
+// not a valid thread ID.
 func ThreadIDtoTS(threadID string) string {
-	if len(threadID) == 0 || threadID[0] != 'p' {
+	if len(threadID) < minThreadIDLen || threadID[0] != 'p' {
 		return ""
 	}
 	if _, err := strconv.ParseInt(threadID[1:], 10, 64); err != nil {

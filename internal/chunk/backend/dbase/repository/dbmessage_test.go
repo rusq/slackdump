@@ -20,11 +20,13 @@ import (
 	"encoding/json"
 	"iter"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/rusq/slack"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/rusq/slackdump/v4/internal/chunk"
 	"github.com/rusq/slackdump/v4/internal/fixtures"
@@ -518,6 +520,10 @@ func Test_messageRepository_AllForID(t *testing.T) {
 }
 
 func Test_messageRepository_CountThread(t *testing.T) {
+	t.Run("uses the thread index without statistics", func(t *testing.T) {
+		assertThreadCountPlan(t, NewMessageRepository().CountThread)
+	})
+
 	type fields struct {
 		genericRepository genericRepository[DBMessage]
 	}
@@ -546,8 +552,30 @@ func Test_messageRepository_CountThread(t *testing.T) {
 				channelID: "C123",
 				threadID:  "123.456",
 			},
-			prepFn:  mkThreadSetupFn("C123", [3]bool{true, false, true}),
+			prepFn: func(t *testing.T, conn PrepareExtContext) {
+				mkThreadSetupFn("C123", [3]bool{true, false, true})(t, conn)
+				channelOnlyBroadcast := tmBChannel
+				channelOnlyBroadcast.Timestamp = "127.000"
+				require.NoError(t, NewMessageRepository().Insert(t.Context(), conn,
+					must(NewDBMessage(1, 2, testChannelID, &channelOnlyBroadcast)),
+				))
+			},
 			want:    4,
+			wantErr: false,
+		},
+		{
+			name: "counts messages with subtypes (#754)",
+			fields: fields{
+				genericRepository: genericRepository[DBMessage]{DBMessage{}},
+			},
+			args: args{
+				ctx:       t.Context(),
+				conn:      testConn(t),
+				channelID: testChannelID,
+				threadID:  testBotThreadID,
+			},
+			prepFn:  mkBotThreadSetupFn(testChannelID),
+			want:    3,
 			wantErr: false,
 		},
 	}
@@ -569,6 +597,161 @@ func Test_messageRepository_CountThread(t *testing.T) {
 			}
 		})
 	}
+}
+
+func Test_messageRepository_CountCanvasThread(t *testing.T) {
+	t.Run("uses the thread index without statistics", func(t *testing.T) {
+		assertThreadCountPlan(t, NewMessageRepository().CountCanvasThread)
+	})
+
+	t.Run("counts latest canvas root and replies only", func(t *testing.T) {
+		conn := testConn(t)
+		const hiddenChannelID = "CCANVAS"
+		const threadTS = "123.456"
+		prepChunkWithFinal(
+			testChunk{typeID: chunk.CCanvasMessages, channelID: hiddenChannelID, final: true},
+			testChunk{typeID: chunk.CCanvasThreadMessages, channelID: hiddenChannelID, final: true},
+			testChunk{typeID: chunk.CCanvasThreadMessages, channelID: hiddenChannelID, final: true},
+			testChunk{typeID: chunk.CThreadMessages, channelID: hiddenChannelID, final: true},
+		)(t, conn)
+
+		root := slack.Message{Msg: slack.Msg{
+			Timestamp:       threadTS,
+			ThreadTimestamp: threadTS,
+			ReplyCount:      1,
+		}}
+		reply := slack.Message{Msg: slack.Msg{
+			Timestamp:       "124.000",
+			ThreadTimestamp: threadTS,
+			Text:            "old",
+		}}
+		updatedReply := reply
+		updatedReply.Text = "updated"
+		ordinaryReply := reply
+		ordinaryReply.Timestamp = "125.000"
+
+		mr := NewMessageRepository()
+		require.NoError(t, mr.Insert(t.Context(), conn,
+			must(NewDBMessage(1, 0, hiddenChannelID, &root)),
+			must(NewDBMessage(2, 0, hiddenChannelID, &root)),
+			must(NewDBMessage(2, 1, hiddenChannelID, &reply)),
+			must(NewDBMessage(3, 0, hiddenChannelID, &updatedReply)),
+			must(NewDBMessage(4, 0, hiddenChannelID, &ordinaryReply)),
+		))
+
+		got, err := mr.CountCanvasThread(t.Context(), conn, hiddenChannelID, threadTS)
+		require.NoError(t, err)
+		assert.Equal(t, int64(2), got)
+	})
+
+	t.Run("invalid thread timestamp", func(t *testing.T) {
+		got, err := NewMessageRepository().CountCanvasThread(t.Context(), testConn(t), "CCANVAS", "invalid")
+		assert.Zero(t, got)
+		assert.Error(t, err)
+	})
+}
+
+type threadCountQueryRecorder struct {
+	*sqlx.DB
+	stmt string
+	args []any
+}
+
+func (r *threadCountQueryRecorder) QueryRowxContext(ctx context.Context, stmt string, args ...any) *sqlx.Row {
+	r.stmt, r.args = stmt, args
+	return r.DB.QueryRowxContext(ctx, stmt, args...)
+}
+
+func assertThreadCountPlan(t *testing.T, count func(context.Context, sqlx.QueryerContext, string, string) (int64, error)) {
+	t.Helper()
+	conn := testConnDSN(t, sqliteMemory)
+	recorder := &threadCountQueryRecorder{DB: conn}
+	got, err := count(t.Context(), recorder, testChannelID, testThreadID)
+	require.NoError(t, err)
+	assert.Zero(t, got)
+
+	rows, err := conn.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+recorder.stmt, recorder.args...)
+	require.NoError(t, err)
+	defer rows.Close()
+
+	var details []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
+		details = append(details, detail)
+	}
+	require.NoError(t, rows.Err())
+	assert.Contains(t, strings.Join(details, "\n"), "USING INDEX MESSAGE_I2 (CHANNEL_ID=? AND PARENT_ID=?)")
+}
+
+func Test_messageRepository_AllCanvasMessages(t *testing.T) {
+	conn := testConn(t)
+	const hiddenChannelID = "CCANVAS"
+	prepChunkWithFinal(
+		testChunk{typeID: chunk.CCanvasMessages, channelID: hiddenChannelID, final: false},
+		testChunk{typeID: chunk.CCanvasMessages, channelID: hiddenChannelID, final: true},
+		testChunk{typeID: chunk.CMessages, channelID: hiddenChannelID, final: true},
+	)(t, conn)
+
+	oldRoot := slack.Message{Msg: slack.Msg{Timestamp: "123.456", ThreadTimestamp: "123.456", Text: "old"}}
+	newRoot := oldRoot
+	newRoot.Text = "new"
+	ordinary := slack.Message{Msg: slack.Msg{Timestamp: "124.000", Text: "ordinary"}}
+	mr := NewMessageRepository()
+	require.NoError(t, mr.Insert(t.Context(), conn,
+		must(NewDBMessage(1, 0, hiddenChannelID, &oldRoot)),
+		must(NewDBMessage(2, 0, hiddenChannelID, &newRoot)),
+		must(NewDBMessage(3, 0, hiddenChannelID, &ordinary)),
+	))
+
+	it, err := mr.AllCanvasMessages(t.Context(), conn, hiddenChannelID)
+	require.NoError(t, err)
+	got, err := collectSeq(it)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	value, err := got[0].Val()
+	require.NoError(t, err)
+	assert.Equal(t, "new", value.Text)
+}
+
+func Test_messageRepository_AllForCanvasThread(t *testing.T) {
+	conn := testConn(t)
+	const hiddenChannelID = "CCANVAS"
+	const threadTS = "123.456"
+	prepChunkWithFinal(
+		testChunk{typeID: chunk.CCanvasMessages, channelID: hiddenChannelID, final: true},
+		testChunk{typeID: chunk.CCanvasThreadMessages, channelID: hiddenChannelID, final: true},
+		testChunk{typeID: chunk.CThreadMessages, channelID: hiddenChannelID, final: true},
+	)(t, conn)
+
+	root := slack.Message{Msg: slack.Msg{Timestamp: threadTS, ThreadTimestamp: threadTS}}
+	reply := slack.Message{Msg: slack.Msg{Timestamp: "124.000", ThreadTimestamp: threadTS, SubType: "thread_broadcast"}}
+	ordinary := slack.Message{Msg: slack.Msg{Timestamp: "125.000", ThreadTimestamp: threadTS}}
+	mr := NewMessageRepository()
+	require.NoError(t, mr.Insert(t.Context(), conn,
+		must(NewDBMessage(1, 0, hiddenChannelID, &root)),
+		must(NewDBMessage(2, 0, hiddenChannelID, &root)),
+		must(NewDBMessage(2, 1, hiddenChannelID, &reply)),
+		must(NewDBMessage(3, 0, hiddenChannelID, &ordinary)),
+	))
+
+	it, err := mr.AllForCanvasThread(t.Context(), conn, hiddenChannelID, threadTS)
+	require.NoError(t, err)
+	got, err := collectSeq(it)
+	require.NoError(t, err)
+	assert.Len(t, got, 2)
+}
+
+func collectSeq[T any](it iter.Seq2[T, error]) ([]T, error) {
+	var out []T
+	for v, err := range it {
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, nil
 }
 
 var (
@@ -641,6 +824,47 @@ func mkThreadSetupFn(channelID string, chunkFinals [3]bool) utilityFn {
 	}
 }
 
+var (
+	testBotThreadID = "200.000"
+
+	tmBotRoot  = slack.Message{Msg: slack.Msg{Timestamp: testBotThreadID, ThreadTimestamp: testBotThreadID, SubType: "bot_message", Text: "bot root", LatestReply: "202.000"}}
+	tmBotReply = slack.Message{Msg: slack.Msg{Timestamp: "201.000", ThreadTimestamp: testBotThreadID, SubType: "bot_message", Text: "bot reply"}}
+	tmHumReply = slack.Message{Msg: slack.Msg{Timestamp: "202.000", ThreadTimestamp: testBotThreadID, Text: "human reply"}}
+
+	dbtmBotRootChannel = must(NewDBMessage(1, 0, testChannelID, &tmBotRoot))
+	dbtmBotRootThread  = must(NewDBMessage(2, 0, testChannelID, &tmBotRoot))
+	dbtmBotReply       = must(NewDBMessage(2, 1, testChannelID, &tmBotReply))
+	dbtmHumReply       = must(NewDBMessage(2, 2, testChannelID, &tmHumReply))
+)
+
+// mkBotThreadSetupFn sets up a thread started by a bot (issue #754):
+//
+//	chunk type_id     subtype  message
+//	    1       0 bot_message  bot root (channel)
+//	    2       1 bot_message  bot root (thread)
+//	    2       1 bot_message  bot reply
+//	    2       1        NULL  human reply
+//
+// All three messages must be returned for the thread.
+func mkBotThreadSetupFn(channelID string) utilityFn {
+	return func(t *testing.T, conn PrepareExtContext) {
+		prepChunkWithFinal(
+			testChunk{typeID: chunk.CMessages, channelID: channelID, final: true},
+			testChunk{typeID: chunk.CThreadMessages, channelID: channelID, final: true},
+		)(t, conn)
+
+		mr := NewMessageRepository()
+		if err := mr.Insert(t.Context(), conn,
+			dbtmBotRootChannel,
+			dbtmBotRootThread,
+			dbtmBotReply,
+			dbtmHumReply,
+		); err != nil {
+			t.Fatalf("insert: %v", err)
+		}
+	}
+}
+
 func Test_messageRepository_AllForThread(t *testing.T) {
 	type fields struct {
 		genericRepository genericRepository[DBMessage]
@@ -676,6 +900,25 @@ func Test_messageRepository_AllForThread(t *testing.T) {
 				{V: *dbtmB},
 				{V: *dbtmC_},
 				{V: *dbtmD},
+			},
+			wantErr: false,
+		},
+		{
+			name: "includes messages with subtypes (#754)",
+			fields: fields{
+				genericRepository: genericRepository[DBMessage]{DBMessage{}},
+			},
+			args: args{
+				ctx:       t.Context(),
+				conn:      testConn(t),
+				channelID: testChannelID,
+				threadID:  testBotThreadID,
+			},
+			prepareFn: mkBotThreadSetupFn(testChannelID),
+			want: []testutil.TestResult[DBMessage]{
+				{V: *dbtmBotRootThread},
+				{V: *dbtmBotReply},
+				{V: *dbtmHumReply},
 			},
 			wantErr: false,
 		},

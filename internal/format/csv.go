@@ -18,6 +18,7 @@ package format
 import (
 	"context"
 	"encoding/csv"
+	"html"
 	"io"
 	"strconv"
 	"time"
@@ -68,7 +69,8 @@ func (c *CSV) Conversation(ctx context.Context, w io.Writer, u []slack.User, con
 	repl := userReplacer(ui)
 
 	for _, m := range conv.Messages {
-		if err := csv.Write([]string{m.Timestamp, conv.Name, ui.DisplayName(m.User), repl.Replace(m.Text)}); err != nil {
+		text := html.UnescapeString(repl.Replace(m.Text))
+		if err := csv.Write([]string{m.Timestamp, conv.Name, ui.DisplayName(m.User), text}); err != nil {
 			return err
 		}
 	}
