@@ -227,7 +227,7 @@ func (s *Slack) rtseEmoji(ie slack.RichTextSectionElement) (string, string, erro
 	}
 	// TODO: resolve and render emoji.
 	em := emj.Parse(fmt.Sprintf(":%s:", e.Name))
-	return applyStyle(em, e.Style), "", nil
+	return applyStyle(escape(em), e.Style), "", nil
 }
 
 func (s *Slack) rtseChannel(ie slack.RichTextSectionElement) (string, string, error) {

@@ -441,3 +441,49 @@ func TestMbtRichText(t *testing.T) {
 		}
 	})
 }
+
+func TestSlack_rtseEmoji(t *testing.T) {
+	tests := []struct {
+		name    string
+		ie      slack.RichTextSectionElement
+		want    string
+		wantErr bool
+	}{
+		{
+			name: "known emoji",
+			ie:   slack.NewRichTextSectionEmojiElement("tada", 0, nil),
+			want: "🎉",
+		},
+		{
+			name: "custom emoji",
+			ie:   slack.NewRichTextSectionEmojiElement("party_parrot", 0, nil),
+			want: ":party_parrot:",
+		},
+		{
+			name: "escapes the name",
+			ie:   slack.NewRichTextSectionEmojiElement(`<img src="https://example.com/x.png">`, 0, nil),
+			want: ":&lt;img src=&#34;https://example.com/x.png&#34;&gt;:",
+		},
+		{
+			name: "keeps the style markup",
+			ie:   slack.NewRichTextSectionEmojiElement("<i>", 0, &slack.RichTextSectionTextStyle{Bold: true}),
+			want: "<b>:&lt;i&gt;:</b>",
+		},
+		{
+			name:    "incorrect type",
+			ie:      slack.NewRichTextSectionTextElement("text", nil),
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, _, err := (&Slack{}).rtseEmoji(tt.ie)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Slack.rtseEmoji() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if got != tt.want {
+				t.Errorf("Slack.rtseEmoji() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
