@@ -391,6 +391,29 @@
         text-decoration: underline;
     }
 
+    /* Emoji reactions */
+    .reactions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: .25rem;
+        margin-top: .35rem;
+        list-style: none;
+    }
+
+    .reaction {
+        padding: .2rem .5rem;
+        border: 1px solid var(--border-color);
+        border-radius: 1rem;
+        background-color: var(--message-hover);
+        overflow-wrap: anywhere;
+        cursor: default;
+    }
+
+    .reaction-count {
+        font-size: .75rem;
+        color: var(--text-secondary);
+    }
+
     /* File attachments */
     .slack-files p {
         color: var(--text-secondary);

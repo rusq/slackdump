@@ -411,6 +411,13 @@
 <div class="message-content">
     <p>{{ render .Msg }}</p>
 </div>
+{{- with reactions .Msg }}
+<ul class="reactions" aria-label="Reactions">
+    {{- range . }}
+    <li class="reaction" title="{{ .Title }}">{{ .Emoji }} <span class="reaction-count">{{ .Count }}</span></li>
+    {{- end }}
+</ul>
+{{- end }}
 {{ end }}
 
 
