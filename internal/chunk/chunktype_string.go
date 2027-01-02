@@ -22,16 +22,17 @@ func _() {
 	_ = x[CSearchFiles-11]
 	_ = x[CCanvasMessages-12]
 	_ = x[CCanvasThreadMessages-13]
+	_ = x[CSavedItems-14]
 }
 
-const _ChunkType_name = "MessagesThreadMessagesFilesUsersChannelsChannelInfoWorkspaceInfoChannelUsersStarredItemsBookmarksSearchMessagesSearchFilesCanvasMessagesCanvasThreadMessages"
+const _ChunkType_name = "MessagesThreadMessagesFilesUsersChannelsChannelInfoWorkspaceInfoChannelUsersStarredItemsBookmarksSearchMessagesSearchFilesCanvasMessagesCanvasThreadMessagesSavedItems"
 
-var _ChunkType_index = [...]uint8{0, 8, 22, 27, 32, 40, 51, 64, 76, 88, 97, 111, 122, 136, 156}
+var _ChunkType_index = [...]uint8{0, 8, 22, 27, 32, 40, 51, 64, 76, 88, 97, 111, 122, 136, 156, 166}
 
 func (i ChunkType) String() string {
-	idx := int(i) - 0
-	if i < 0 || idx >= len(_ChunkType_index)-1 {
+	if i < 0 || i > 14 {
 		return "ChunkType(" + strconv.FormatInt(int64(i), 10) + ")"
 	}
+	idx := uint64(i) - 0
 	return _ChunkType_name[_ChunkType_index[idx]:_ChunkType_index[idx+1]]
 }
